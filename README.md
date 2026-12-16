@@ -108,7 +108,7 @@ eslint-plugin-security 4.2.1, Maven with SpotBugs 4.10.5.0 + FindSecBugs 1.14.0:
 projects with planted secrets, vulnerable dependencies and injection flaws were detected and reported; the command guard
 and commit gate were exercised with simulated hook input.
 
-On macOS (Apple silicon, stock bash 3.2) on 16 Dec 2026: secret scan, Python, and npm 12, pnpm 12, Yarn 1.22 and Yarn 4
+On macOS (Apple silicon, stock bash 3.2) on 16 Dec 2026: secret scan, Python, and npm 11, pnpm 12, Yarn 1.22 and Yarn 4
 sample projects and workspaces with a planted vulnerable transitive dependency and an `eval` flaw were detected.
 `tests/run-tests.sh` covers the gate and hooks offline, and `.github/workflows/test.yml` runs it on Linux, macOS and Windows.
 
