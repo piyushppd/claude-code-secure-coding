@@ -467,52 +467,107 @@ done
 #    Build-based and slow: skipped in --fast mode (Stop hook), run at commit.
 # =============================================================================
 java_changed() { [ "$SCOPE" = "full" ] || changed_match '\.java$|pom\.xml$|build\.gradle(\.kts)?$|gradle/libs\.versions\.toml$' >/dev/null; }
+mvn_covered() { # mvn_covered DIR: the nearest parent pom lists DIR as a module, so the parent's build scans it
+  local p="$1" rel
+  while [ "$p" != "." ]; do
+    p="$(dirname "$p")"
+    if [ -f "$p/pom.xml" ]; then
+      rel="${1#"$p"/}"; grep -qE "<module>[[:space:]]*(\./)?$rel/?[[:space:]]*</module>" "$p/pom.xml"; return
+    fi
+  done
+  return 1
+}
+up_file() { # up_file DIR NAME -> path, relative to DIR, of an executable NAME in DIR or a parent (wrapper scripts)
+  local p="$1" rel="."
+  while :; do
+    [ -x "$p/$2" ] && { echo "$rel/$2"; return 0; }
+    [ "$p" = "." ] && return 1
+    p="$(dirname "$p")"; rel="$rel/.."
+  done
+}
+dc_result() { # dc_result TOOL CMD RC LOG REPORT... : findings only if a fresh report lists them, else the tool failed
+  local tool="$1" cmd="$2" rc="$3" log="$4" rows="" r sev file cve; shift 4
+  if [ "$rc" -eq 0 ]; then
+    for r in "$@"; do [ -s "$r" ] && { add_tool "$tool" "$cmd" PASS; return; }; done
+  else
+    for r in "$@"; do
+      [ -s "$r" ] && rows+="$(jq -r '.dependencies[] | .fileName as $f | .vulnerabilities[]? | (.severity // "unrated" | ascii_downcase) as $s |
+        select($s|test("^(low|info.*|none)$")|not) | [$s, $f, .name] | @tsv' "$r" 2>/dev/null)"$'\n'
+    done
+    if [ -n "${rows//[[:space:]]/}" ]; then
+      add_tool "$tool" "$cmd" FINDINGS; CUR_CAT=SCA
+      while IFS=$'\t' read -r sev file cve; do
+        [ -n "$sev" ] && add_finding "$(cap "$sev")" "OWASP DC" "$file" "-" "$cve" "Upgrade if a safe version exists; else document and raise PVR"
+      done <<< "$rows"
+      return
+    fi
+  fi
+  add_tool "$tool" "$cmd" "ERROR (rc=$rc)"; mark SCA UNAVAILABLE
+  NOTES+="- **Dependency-Check error** (NVD API key, network or plugin not configured?): see .security-audit/$log"$'\n'
+}
+find_reports() { # find_reports DIR SUBPATH -> Dependency-Check JSON reports below DIR
+  find "$1" -path "*/$2/dependency-check-report.json" -not -path '*/node_modules/*' 2>/dev/null
+}
 for d in $MVN_DIRS; do
   java_changed || continue
+  mvn_covered "$d" && continue
   if [ "$FAST" -eq 1 ]; then add_tool "OWASP DC + SpotBugs (Maven)" "-" "SKIPPED (fast mode; runs at commit)"; continue; fi
-  if ! have mvn && [ ! -x "$d/mvnw" ]; then unavailable SCA maven "mvn/mvnw not available."; continue; fi
-  MVN="mvn"; [ -x "$d/mvnw" ] && MVN="./mvnw"
-  cmd="$MVN -B -q org.owasp:dependency-check-maven:check -Dformats=JSON,HTML -DfailBuildOnCVSS=4"
-  (cd "$d" && $cmd) >"$OUT/mvn-dc.log" 2>&1; rc=$?
-  dcr="$d/target/dependency-check-report.json"
-  if [ $rc -eq 0 ]; then add_tool "OWASP Dependency-Check" "$cmd" PASS
-  elif [ -s "$dcr" ]; then
-    add_tool "OWASP Dependency-Check" "$cmd" FINDINGS; CUR_CAT=SCA
-    while IFS=$'\t' read -r sev file cve; do
-      add_finding "$(cap "$sev")" "OWASP DC" "$file" "-" "$cve" "Upgrade if a safe version exists; else document and raise PVR"
-    done < <(jq -r '.dependencies[] | .fileName as $f | .vulnerabilities[]? | select(.severity|test("MEDIUM|HIGH|CRITICAL";"i")) | [(.severity|ascii_downcase), $f, .name] | @tsv' "$dcr")
-  else
-    add_tool "OWASP Dependency-Check" "$cmd" "ERROR (rc=$rc)"; mark SCA UNAVAILABLE
-    NOTES+="- **Dependency-Check error** (NVD API key or network?): see .security-audit/mvn-dc.log"$'\n'
+  if ! MVN="$(up_file "$d" mvnw)"; then
+    have mvn || { unavailable SCA maven "mvn/mvnw not available."; mark SAST UNAVAILABLE; continue; }
+    MVN="mvn"
   fi
-  cmd="$MVN -B -q compile com.github.spotbugs:spotbugs-maven-plugin:check -Dspotbugs.threshold=Medium"
-  (cd "$d" && $cmd) >"$OUT/mvn-spotbugs.log" 2>&1; rc=$?
+  tag="mvn-$(echo "$d" | tr '/.' '__')"
+  find_reports "$d" target | while IFS= read -r r; do rm -f "$r"; done   # never read a stale report
+  cmd="$MVN -B -q -fae org.owasp:dependency-check-maven:check -Dformats=JSON,HTML -DfailBuildOnCVSS=4"
+  (cd "$d" && $cmd) >"$OUT/$tag-dc.log" 2>&1; rc=$?
+  read_targets < <(find_reports "$d" target)
+  dc_result "OWASP Dependency-Check" "$cmd" "$rc" "$tag-dc.log" ${targets[@]+"${targets[@]}"}
+  cmd="$MVN -B -q -fae compile com.github.spotbugs:spotbugs-maven-plugin:check -Dspotbugs.threshold=Medium"
+  log="$OUT/$tag-spotbugs.log"
+  (cd "$d" && $cmd) >"$log" 2>&1; rc=$?
   if [ $rc -eq 0 ]; then add_tool "SpotBugs + FindSecBugs" "$cmd" PASS
   else
     add_tool "SpotBugs + FindSecBugs" "$cmd" FINDINGS; CUR_CAT=SAST
-    if grep -qE '^\[ERROR\] (High|Medium): ' "$OUT/mvn-spotbugs.log"; then
-      while IFS=$'\t' read -r sev msg file line type; do
-        add_finding "$sev" spotbugs "$file" "$line" "$type: $msg" "Fix per secure coding standards (CLAUDE.md)"
-      done < <(sed -nE 's/^\[ERROR\] (High|Medium): (.*) \[[^]]*\] At ([^:]+):\[lines? ([0-9-]+)\] ([A-Z0-9_]+).*/\1\t\2\t\3\t\4\t\5/p' "$OUT/mvn-spotbugs.log")
+    if grep -qE '^\[ERROR\] (High|Medium): ' "$log"; then
+      while IFS= read -r l; do # [ERROR] High: message [class] At File.java:[line N] RULE
+        l="${l#\[ERROR\] }"; sev="${l%%:*}"; l="${l#*: }"; type="${l##* }"
+        file="$(printf '%s' "$l" | sed -nE 's/.* (At|at|In) ([^: ]+\.[a-z]+).*/\2/p')"
+        line="$(printf '%s' "$l" | sed -nE 's/.*:\[lines? ([0-9-]+)\].*/\1/p')"
+        add_finding "$sev" spotbugs "${file:-$d}" "${line:--}" "$type: $(printf '%s' "$l" | sed -E 's/ \[[^]]*\] (At|In|Obligation) .*//')" "Fix per secure coding standards (CLAUDE.md)"
+      done < <(grep -E '^\[ERROR\] (High|Medium): ' "$log")
     else
-      add_finding Medium spotbugs "$d" "-" "Build or SpotBugs failure (see .security-audit/mvn-spotbugs.log)" "Fix the build; SpotBugs needs compiled classes"
+      add_finding Medium spotbugs "$d" "-" "Build or SpotBugs failure (see .security-audit/$tag-spotbugs.log)" "Fix the build; SpotBugs needs compiled classes"
     fi
   fi
 done
 for d in $GRADLE_DIRS; do
   java_changed || continue
   if [ "$FAST" -eq 1 ]; then add_tool "OWASP DC + SpotBugs (Gradle)" "-" "SKIPPED (fast mode; runs at commit)"; continue; fi
-  if [ -x "$d/gradlew" ]; then G="./gradlew"; elif have gradle; then G="gradle"; else unavailable SCA gradle "no gradlew and gradle not on PATH."; continue; fi
-  for task in dependencyCheckAnalyze spotbugsMain; do
-    cmd="$G -q $task"
-    (cd "$d" && $cmd) >"$OUT/gradle-$task.log" 2>&1; rc=$?
-    cat=SCA; [ "$task" = spotbugsMain ] && cat=SAST
-    if [ $rc -eq 0 ]; then add_tool "gradle $task" "$cmd" PASS
-    else
-      add_tool "gradle $task" "$cmd" FINDINGS; CUR_CAT=$cat
-      add_finding High "gradle $task" "$d" "-" "Task failed: findings or misconfiguration (see .security-audit/gradle-$task.log)" "Review report under build/reports"
-    fi
-  done
+  if ! G="$(up_file "$d" gradlew)"; then
+    have gradle || { unavailable SCA gradle "no gradlew and gradle not on PATH."; mark SAST UNAVAILABLE; continue; }
+    G="gradle"
+  fi
+  tag="gradle-$(echo "$d" | tr '/.' '__')"
+  find_reports "$d" build/reports | while IFS= read -r r; do rm -f "$r"; done
+  cmd="$G -q --continue dependencyCheckAnalyze"
+  (cd "$d" && $cmd) >"$OUT/$tag-dc.log" 2>&1; rc=$?
+  read_targets < <(find_reports "$d" build/reports)
+  dc_result "OWASP Dependency-Check" "$cmd" "$rc" "$tag-dc.log" ${targets[@]+"${targets[@]}"}
+  cmd="$G -q --continue spotbugsMain"; log="$OUT/$tag-spotbugs.log"
+  (cd "$d" && $cmd) >"$log" 2>&1; rc=$?
+  if [ $rc -eq 0 ]; then add_tool "SpotBugs + FindSecBugs" "$cmd" PASS
+  elif grep -qE '^[HM] [A-Z] [A-Za-z0-9_]+: ' "$log"; then
+    add_tool "SpotBugs + FindSecBugs" "$cmd" FINDINGS; CUR_CAT=SAST
+    while IFS= read -r l; do
+      sev=Medium; [ "${l%% *}" = H ] && sev=High
+      file="$(printf '%s' "$l" | sed -nE 's/.* (At|at) ([^: ]+):\[lines? [0-9-]+\].*/\2/p')"
+      line="$(printf '%s' "$l" | sed -nE 's/.*:\[lines? ([0-9-]+)\].*/\1/p')"
+      add_finding "$sev" spotbugs "${file:-$d}" "${line:--}" "$(printf '%s' "$l" | sed -E 's/^[HM] [A-Z] //; s/  (At|Obligation) .*//')" "Fix per secure coding standards (CLAUDE.md)"
+    done < <(grep -E '^[HM] [A-Z] [A-Za-z0-9_]+: ' "$log")
+  else
+    add_tool "SpotBugs + FindSecBugs" "$cmd" "ERROR (rc=$rc)"; mark SAST UNAVAILABLE
+    NOTES+="- **Gradle SpotBugs error** in $d (build failure, or plugin not configured): see .security-audit/$tag-spotbugs.log"$'\n'
+  fi
 done
 
 # =============================================================================

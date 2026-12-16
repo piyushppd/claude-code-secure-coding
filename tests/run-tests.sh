@@ -90,6 +90,28 @@ new_repo ws; mkdir -p packages/a; echo '{"name":"r"}' > package.json; echo '{"na
 stub pnpm "echo '{\"advisories\":{}}'"; audit full
 has "workspace: one audit, no false 'no lockfile'" 'Dependency Audit \| PASS' "$REP"; ok "workspace audited once" 1 "$(grep -c '| pnpm audit |' "$REP")"
 
+echo "# java"
+DC_VULN='{"dependencies":[{"fileName":"log4j-core-2.14.1.jar","vulnerabilities":[{"name":"CVE-2021-44228","severity":"CRITICAL"},{"name":"CVE-2020-9488","severity":"LOW"}]}]}'
+DC_CLEAN='{"dependencies":[{"fileName":"a.jar"}]}'
+java_stub() { # java_stub TOOL REPORT_DIR REPORT_JSON(empty: none) DC_RC SAST_OUTPUT SAST_RC
+  stub "$1" "case \"\$*\" in *dependency-check*|*dependencyCheck*) if [ -n '$3' ]; then mkdir -p $2; echo '$3' > $2/dependency-check-report.json; fi; exit $4;; *) echo '$5'; exit $6;; esac"
+}
+MVN_BUG='[ERROR] High: demo.App passes a nonconstant String to an execute method [demo.App] At App.java:[line 5] SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE'
+GR_BUG='M S SECCI: This usage of Runtime.exec can be vulnerable to Command Injection  At App.java:[line 7]'
+new_repo mvn; mkdir -p mod; echo '<project><modules><module>mod</module></modules></project>' > pom.xml; echo '<project/>' > mod/pom.xml
+java_stub mvn mod/target "$DC_VULN" 1 "$MVN_BUG" 1; audit full
+ok "maven findings fail" 1 "$RC"; has "maven: module CVE listed" '\| Critical \| OWASP DC \| log4j-core-2.14.1.jar .*CVE-2021-44228' "$REP"
+has "maven: SpotBugs file, line and rule" '\| High \| spotbugs \| App.java \| 5 \| SQL_NONCONSTANT' "$REP"
+ok "maven: module scanned once, by the parent" 1 "$(grep -c '| OWASP Dependency-Check |' "$REP")"
+java_stub mvn target "" 1 "" 0; audit full; ok "maven: NVD failure is BLOCKED, stale report ignored" 2 "$RC"
+java_stub mvn target "$DC_CLEAN" 1 "" 0; audit full; ok "maven: failure without findings is BLOCKED" 2 "$RC"
+java_stub mvn target "$DC_CLEAN" 0 "" 0; audit full; ok "maven: clean passes" 0 "$RC"
+new_repo gradle; touch build.gradle.kts
+java_stub gradle build/reports "$DC_VULN" 1 "$GR_BUG" 1; audit full
+ok "gradle findings fail" 1 "$RC"; has "gradle: CVE listed" 'CVE-2021-44228' "$REP"; has "gradle: SpotBugs finding listed" '\| Medium \| spotbugs \| App.java \| 7 \| SECCI' "$REP"
+java_stub gradle build/reports "" 1 "Task not found" 1; audit full; ok "gradle: missing plugin is BLOCKED" 2 "$RC"
+java_stub gradle build/reports "$DC_CLEAN" 0 "" 0; audit full; ok "gradle: clean passes" 0 "$RC"
+
 echo "# command guard"
 new_repo guard
 hook() { # hook COMMAND [CWD] -> allow | deny
