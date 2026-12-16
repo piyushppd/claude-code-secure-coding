@@ -1,0 +1,22 @@
+// Gradle (Kotlin DSL). Versions checked on the Gradle Plugin Portal / Maven Central on 2026-12-16:
+// org.owasp.dependencycheck 13.1.0, com.github.spotbugs 6.5.15, findsecbugs-plugin 1.14.0. Re-check before use.
+plugins {
+    id("org.owasp.dependencycheck") version "13.1.0"
+    id("com.github.spotbugs") version "6.5.15"
+}
+
+dependencyCheck {
+    failBuildOnCVSS = 4.0f                       // Medium and above
+    formats = listOf("JSON", "HTML")
+    nvd { apiKey = System.getenv("NVD_API_KEY") } // never hardcode the key
+}
+
+dependencies {
+    spotbugsPlugins("com.h3xstream.findsecbugs:findsecbugs-plugin:1.14.0")
+}
+
+spotbugs {
+    effort.set(com.github.spotbugs.snom.Effort.MAX)
+    reportLevel.set(com.github.spotbugs.snom.Confidence.MEDIUM)
+    ignoreFailures.set(false)
+}

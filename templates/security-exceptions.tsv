@@ -1,0 +1,7 @@
+# Accepted-risk register for dependency (SCA) and Terraform (IaC) findings.
+# One line per advisory id, TAB-separated: id <TAB> expiry YYYY-MM-DD <TAB> ticket/PVR ref <TAB> reason
+# Only advisory ids are honoured (CVE-, GHSA-, PYSEC-, OSV-, AVD-, AWS-, ...). Expired lines are ignored,
+# so the finding fails the gate again on the expiry date. Secrets and SAST findings cannot be accepted here.
+# Edited by humans only (Claude Code is denied write access); protect with CODEOWNERS.
+#
+# GHSA-xxxx-xxxx-xxxx	2027-03-31	PVR-1234	Transitive via vendor SDK; no patched version; not reachable from our code

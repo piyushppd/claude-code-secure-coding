@@ -1,0 +1,15 @@
+# Same checks for commits made by people (not only by Claude Code).
+# Install the framework in the dev image (uv tool install pre-commit), then run `pre-commit install` per repo.
+# Revisions current on 2026-12-16; re-check before use.
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.0
+    hooks:
+      - id: gitleaks
+  - repo: local
+    hooks:
+      - id: claude-secure-gate
+        name: security gate (deps, SAST)
+        entry: /opt/claude-secure-coding/bin/security-audit.sh --scope staged --report .security-audit/precommit-report.md
+        language: system
+        pass_filenames: false

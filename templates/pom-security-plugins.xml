@@ -1,0 +1,32 @@
+<!-- Add inside <build><plugins> of pom.xml. Versions checked against Maven Central on 2026-12-16:
+     dependency-check-maven 13.1.0, spotbugs-maven-plugin 4.10.5.0, findsecbugs-plugin 1.14.0.
+     Re-check before use. Dependency-Check needs an NVD API key (https://nvd.nist.gov/developers/request-an-api-key);
+     supply it through the NVD_API_KEY environment variable, never in the pom. -->
+<plugin>
+  <groupId>org.owasp</groupId>
+  <artifactId>dependency-check-maven</artifactId>
+  <version>13.1.0</version>
+  <configuration>
+    <nvdApiKeyEnvironmentVariable>NVD_API_KEY</nvdApiKeyEnvironmentVariable>
+    <failBuildOnCVSS>4</failBuildOnCVSS>              <!-- Medium and above -->
+    <formats><format>JSON</format><format>HTML</format></formats>
+    <suppressionFiles><suppressionFile>dependency-check-suppressions.xml</suppressionFile></suppressionFiles>
+  </configuration>
+</plugin>
+<plugin>
+  <groupId>com.github.spotbugs</groupId>
+  <artifactId>spotbugs-maven-plugin</artifactId>
+  <version>4.10.5.0</version>
+  <configuration>
+    <effort>Max</effort>
+    <threshold>Medium</threshold>
+    <failOnError>true</failOnError>
+    <plugins>
+      <plugin>
+        <groupId>com.h3xstream.findsecbugs</groupId>
+        <artifactId>findsecbugs-plugin</artifactId>
+        <version>1.14.0</version>
+      </plugin>
+    </plugins>
+  </configuration>
+</plugin>

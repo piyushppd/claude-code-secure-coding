@@ -1,0 +1,15 @@
+# Repository gitleaks config: extends the default ruleset and allowlists
+# confirmed false positives only. Changes need security-reviewer approval
+# (protect this file with CODEOWNERS). Never disable rules wholesale.
+title = "Project gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Reviewed false positives"
+paths = [
+  '''(^|/)\.env\.example$''',
+  '''(^|/)(test|tests|__tests__|fixtures)/.*\.(json|ya?ml|txt)$''',
+]
+# regexes = ['''EXAMPLE-ONLY-TOKEN-[0-9]+''']

@@ -1,0 +1,28 @@
+# Pre-install the scanners in the developer image / dev container so that no
+# agent or developer needs sudo, brew or curl|sh at run time. Pin and verify versions
+# through your normal image pipeline (and scan the image with Trivy).
+# Build from the package root: docker build -f templates/Dockerfile.dev-tools -t dev-tools .
+FROM mcr.microsoft.com/devcontainers/base:ubuntu-24.04
+
+ARG GITLEAKS_VERSION=8.30.0
+RUN apt-get update && apt-get install -y --no-install-recommends jq git curl ca-certificates openjdk-21-jdk-headless maven \
+ && rm -rf /var/lib/apt/lists/*
+
+# gitleaks (verify the checksum from the release page in your pipeline)
+RUN curl -sSfL -o /tmp/gl.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+ && tar -xzf /tmp/gl.tgz -C /usr/local/bin gitleaks && rm /tmp/gl.tgz
+
+# uv and the Python security tools as isolated uv tools on PATH
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+ENV UV_TOOL_BIN_DIR=/usr/local/bin
+RUN uv tool install pip-audit && uv tool install bandit && uv tool install ruff && uv tool install pre-commit
+
+# Node.js via your standard base; npm audit is built in. ESLint + eslint-plugin-security
+# are per-project devDependencies (templates/eslint.config.mjs).
+# Optional: trivy (IaC checks) and semgrep (deep taint analysis).
+
+# Claude Code security policy (managed files) and gate scripts
+COPY managed/managed-settings.json managed/CLAUDE.md /etc/claude-code/
+COPY managed/skills/security-audit/SKILL.md /etc/claude-code/.claude/skills/security-audit/SKILL.md
+COPY bin/ /opt/claude-secure-coding/bin/
+RUN chmod 0755 /opt/claude-secure-coding/bin/*.sh && chmod -R go-w /etc/claude-code /opt/claude-secure-coding
