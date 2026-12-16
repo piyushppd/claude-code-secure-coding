@@ -107,10 +107,10 @@ java_stub mvn target "" 1 "" 0; audit full; ok "maven: NVD failure is BLOCKED, s
 java_stub mvn target "$DC_CLEAN" 1 "" 0; audit full; ok "maven: failure without findings is BLOCKED" 2 "$RC"
 java_stub mvn target "$DC_CLEAN" 0 "" 0; audit full; ok "maven: clean passes" 0 "$RC"
 new_repo gradle; touch build.gradle.kts
-java_stub gradle build/reports "$DC_VULN" 1 "$GR_BUG" 1; audit full
+java_stub gradle build/reports/dependency-check "$DC_VULN" 1 "$GR_BUG" 1; audit full
 ok "gradle findings fail" 1 "$RC"; has "gradle: CVE listed" 'CVE-2021-44228' "$REP"; has "gradle: SpotBugs finding listed" '\| Medium \| spotbugs \| App.java \| 7 \| SECCI' "$REP"
-java_stub gradle build/reports "" 1 "Task not found" 1; audit full; ok "gradle: missing plugin is BLOCKED" 2 "$RC"
-java_stub gradle build/reports "$DC_CLEAN" 0 "" 0; audit full; ok "gradle: clean passes" 0 "$RC"
+java_stub gradle build/reports/dependency-check "" 1 "Task not found" 1; audit full; ok "gradle: missing plugin is BLOCKED" 2 "$RC"
+java_stub gradle build/reports/dependency-check "$DC_CLEAN" 0 "" 0; audit full; ok "gradle: clean passes" 0 "$RC"
 
 echo "# command guard"
 new_repo guard

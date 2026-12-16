@@ -509,8 +509,8 @@ dc_result() { # dc_result TOOL CMD RC LOG REPORT... : findings only if a fresh r
   add_tool "$tool" "$cmd" "ERROR (rc=$rc)"; mark SCA UNAVAILABLE
   NOTES+="- **Dependency-Check error** (NVD API key, network or plugin not configured?): see .security-audit/$log"$'\n'
 }
-find_reports() { # find_reports DIR SUBPATH -> Dependency-Check JSON reports below DIR
-  find "$1" -path "*/$2/dependency-check-report.json" -not -path '*/node_modules/*' 2>/dev/null
+find_reports() { # find_reports DIR SUBPATH -> Dependency-Check JSON reports below DIR (Gradle adds a dependency-check/ folder)
+  find "$1" -path "*/$2/*dependency-check-report.json" -not -path '*/node_modules/*' 2>/dev/null
 }
 for d in $MVN_DIRS; do
   java_changed || continue
