@@ -487,6 +487,10 @@ up_file() { # up_file DIR NAME -> path, relative to DIR, of an executable NAME i
 }
 dc_result() { # dc_result TOOL CMD RC LOG REPORT... : findings only if a fresh report lists them, else the tool failed
   local tool="$1" cmd="$2" rc="$3" log="$4" rows="" r sev file cve; shift 4
+  if grep -q 'Error updating the NVD Data' "$OUT/$log" 2>/dev/null; then
+    mark SCA UNAVAILABLE   # partial or old vulnerability data: any findings are listed, but it is never a pass
+    NOTES+="- **Dependency-Check used incomplete vulnerability data**: the NVD update failed (API key, rate limit or network). See .security-audit/$log"$'\n'
+  fi
   if [ "$rc" -eq 0 ]; then
     for r in "$@"; do [ -s "$r" ] && { add_tool "$tool" "$cmd" PASS; return; }; done
   else

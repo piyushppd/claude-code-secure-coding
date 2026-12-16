@@ -112,5 +112,9 @@ On macOS (Apple silicon, stock bash 3.2) on 16 Dec 2026: secret scan, Python, an
 sample projects and workspaces with a planted vulnerable transitive dependency and an `eval` flaw were detected.
 `tests/run-tests.sh` covers the gate and hooks offline, and `.github/workflows/test.yml` runs it on Linux, macOS and Windows.
 
-Not tested: Dependency-Check end to end, Gradle, and Claude Code itself running on Windows. Pilot it on one team's
+Maven and Gradle projects with planted command and SQL injection were detected too. `.github/workflows/dependency-check.yml`
+runs Dependency-Check end to end with the `NVD_API_KEY` repository secret. Without an API key, a first NVD download did not
+finish within an hour, so always set the key and download the database before relying on the commit gate.
+
+Not tested: Claude Code itself running on Windows. Pilot it on one team's
 repositories before rolling it out.

@@ -18,11 +18,11 @@ jobs:
       run:
         shell: bash   # Git Bash on Windows, as in Claude Code
     steps:
-      - run: |
-          git clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" repo
-          cd repo && git fetch --quiet origin "$GITHUB_REF" && git checkout --quiet FETCH_HEAD
-      - run: jq --version && jq -e . repo/managed/managed-settings.json > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: jq --version && jq -e . managed/managed-settings.json > /dev/null
       - if: runner.os == 'macOS'
-        run: BASH_UNDER_TEST=/bin/bash /bin/bash repo/tests/run-tests.sh
+        run: BASH_UNDER_TEST=/bin/bash /bin/bash tests/run-tests.sh
       - if: runner.os != 'macOS'
-        run: bash repo/tests/run-tests.sh
+        run: bash tests/run-tests.sh
