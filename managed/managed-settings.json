@@ -50,12 +50,13 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|PowerShell",
         "hooks": [
           {
             "type": "command",
             "command": "/opt/claude-secure-coding/bin/hook-pretooluse-bash.sh",
-            "timeout": 900
+            "timeout": 900,
+            "onFailure": "block"
           }
         ]
       }

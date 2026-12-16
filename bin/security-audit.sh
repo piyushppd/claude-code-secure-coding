@@ -20,8 +20,12 @@
 #     A missing tool is reported as UNAVAILABLE and the gate fails closed.
 #   * Python tools run through uv when they live in the project's .venv.
 #   * Raw tool output goes to .security-audit/ (self-gitignored).
+#   * Must run on bash 3.2 and BSD userland (stock macOS): no mapfile, no
+#     ${var^}, no GNU-only cp/sed options. tests/run-tests.sh checks this.
 # =============================================================================
 set -uo pipefail
+# GUI-launched sessions (macOS apps) may not inherit the shell's PATH.
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
 
 SCOPE="full"; FAST=0; HISTORY=0; REPORT=""
 while [ $# -gt 0 ]; do
@@ -30,13 +34,16 @@ while [ $# -gt 0 ]; do
     --fast)    FAST=1; shift ;;
     --history) HISTORY=1; shift ;;
     --report)  REPORT="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 64 ;;
   esac
 done
 case "$SCOPE" in full|changed|staged) ;; *) echo "Invalid --scope: $SCOPE" >&2; exit 64 ;; esac
 
 command -v jq >/dev/null 2>&1 || { echo "BLOCKED: jq is required by the security gate and is not installed." >&2; exit 2; }
+
+# jq.exe on Windows ends lines with CRLF, which would corrupt every value read from it.
+case "${OSTYPE:-}" in msys*|cygwin*) jq() { command jq "$@" | tr -d '\r'; } ;; esac
 
 # --- Locate repository root --------------------------------------------------
 ROOT="${CLAUDE_PROJECT_DIR:-$PWD}"
@@ -60,13 +67,13 @@ CHANGED="$OUT/changed-files.txt"
 : > "$CHANGED"
 if [ "$SCOPE" = "changed" ]; then
   if git rev-parse --verify -q HEAD >/dev/null; then
-    git diff --name-only --diff-filter=ACMR HEAD -- >> "$CHANGED"
+    git -c core.quotePath=false diff --name-only --diff-filter=ACMR HEAD -- >> "$CHANGED"
   else
-    git diff --cached --name-only --diff-filter=ACMR >> "$CHANGED"
+    git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR >> "$CHANGED"
   fi
-  git ls-files --others --exclude-standard >> "$CHANGED"
+  git -c core.quotePath=false ls-files --others --exclude-standard >> "$CHANGED"
 elif [ "$SCOPE" = "staged" ]; then
-  git diff --cached --name-only --diff-filter=ACMR >> "$CHANGED"
+  git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR >> "$CHANGED"
 fi
 sort -u -o "$CHANGED" "$CHANGED"
 if [ "$SCOPE" != "full" ] && [ ! -s "$CHANGED" ]; then
@@ -74,6 +81,11 @@ if [ "$SCOPE" != "full" ] && [ ! -s "$CHANGED" ]; then
   exit 0
 fi
 
+cap() { printf '%s%s' "$(printf '%s' "$1" | cut -c1 | tr '[:lower:]' '[:upper:]')" "$(printf '%s' "$1" | cut -c2-)"; }
+read_targets() { # read_targets < lines -> fills the targets array (bash 3.2 has no mapfile)
+  local line; targets=()
+  while IFS= read -r line; do [ -n "$line" ] && targets+=("$line"); done
+}
 changed_match() { grep -E "$1" "$CHANGED" 2>/dev/null; }
 
 # --- Result bookkeeping ------------------------------------------------------
@@ -133,11 +145,23 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # (for example installed with `uv tool install`). Never installs.
 py_tool() { # py_tool DIR TOOL -> prints command prefix or returns 1
   local dir="$1" tool="$2"
-  if [ -x "$dir/.venv/bin/$tool" ] && have uv; then
+  if { [ -x "$dir/.venv/bin/$tool" ] || [ -x "$dir/.venv/Scripts/$tool.exe" ]; } && have uv; then
     echo "uv run --project $dir --no-sync $tool"; return 0
   fi
   if have "$tool"; then echo "$tool"; return 0; fi
   return 1
+}
+
+resolve_reqs() { # resolve_reqs DIR OUTFILE -> pin direct + transitive versions of all requirements*.txt
+  local dir="$1" out="$2" r part py=()
+  [ -d "$dir/.venv" ] && py=(--python "$dir/.venv")
+  : > "$out"
+  for r in "$dir"/requirements*.txt; do  # one by one: prod and dev files may pin different versions
+    part="$out.part"; rm -f "$part"
+    uv pip compile -q --no-header --no-annotate ${py[@]+"${py[@]}"} "$r" -o "$part" >/dev/null 2>>"$OUT/uv-resolve.log" || return 1
+    cat "$part" >> "$out"; rm -f "$part"
+  done
+  sort -u -o "$out" "$out"
 }
 
 # --- Ecosystem detection -----------------------------------------------------
@@ -146,13 +170,25 @@ find_dirs() { # find_dirs FILENAME... -> unique dirs containing any of them
   local expr=() n
   for n in "$@"; do expr+=(-o -name "$n"); done
   find . -maxdepth 4 \( $PRUNE \) -prune -o -type f \( -false "${expr[@]}" \) -print 2>/dev/null \
-    | xargs -r -n1 dirname | sort -u
+    | sed 's#/[^/]*$##' | sort -u
+}
+no_spaces() { # no_spaces DIRS -> prints usable dirs; dirs with spaces are reported by space_check
+  printf '%s\n' "$1" | grep -v '[[:space:]]'
 }
 PY_DIRS=$(find_dirs requirements.txt pyproject.toml)
 [ -z "$PY_DIRS" ] && [ -d .venv ] && PY_DIRS="."
 NODE_DIRS=$(find_dirs package.json)
 MVN_DIRS=$(find_dirs pom.xml)
 GRADLE_DIRS=$(find_dirs build.gradle build.gradle.kts)
+SPACED="$(printf '%s\n' "$PY_DIRS" "$NODE_DIRS" "$MVN_DIRS" "$GRADLE_DIRS" | grep '[[:space:]]' | sort -u)"
+if [ -n "$SPACED" ]; then # cannot be scanned reliably: fail closed, never skip silently
+  while IFS= read -r d; do
+    unavailable SCA "project scan" "directory name contains spaces: '$d'. Rename it so the scanners can run."
+    mark SAST UNAVAILABLE
+  done <<< "$SPACED"
+  PY_DIRS=$(no_spaces "$PY_DIRS"); NODE_DIRS=$(no_spaces "$NODE_DIRS")
+  MVN_DIRS=$(no_spaces "$MVN_DIRS"); GRADLE_DIRS=$(no_spaces "$GRADLE_DIRS")
+fi
 HAS_TF=$(find . -maxdepth 5 \( $PRUNE \) -prune -o -type f -name '*.tf' -print -quit 2>/dev/null)
 
 # =============================================================================
@@ -184,9 +220,18 @@ else
   }
   snapshot_scan() { # copy a git file list (respects .gitignore) and scan it as a directory
     local label="$1" list="$2" snap="$OUT/snapshot"
+    local files="$OUT/snapshot-$label.lst" f
     rm -rf "$snap"; mkdir -p "$snap"
-    eval "$list" | xargs -0 -r cp --parents -t "$snap" 2>/dev/null
-    [ -n "$(ls -A "$snap")" ] && gl_run "$label" gitleaks dir "$snap"
+    # Tracked files deleted from the work tree are still listed by git: skip them.
+    eval "$list" | while IFS= read -r -d '' f; do [ -f "$f" ] && printf '%s\0' "$f"; done > "$files"
+    [ -s "$files" ] || { rm -rf "$snap"; return 0; }
+    # tar, not "cp --parents": the latter is GNU-only and copied nothing on macOS.
+    if tar --null -cf - -T "$files" 2>"$OUT/snapshot-$label.log" | tar -xf - -C "$snap" 2>>"$OUT/snapshot-$label.log" \
+       && [ -n "$(ls -A "$snap")" ]; then
+      gl_run "$label" gitleaks dir "$snap"
+    else
+      unavailable SECRETS gitleaks "could not copy the files to scan: see .security-audit/snapshot-$label.log"
+    fi
     rm -rf "$snap"
   }
   if [ "$IS_GIT" -eq 1 ]; then
@@ -214,11 +259,16 @@ for d in $PY_DIRS; do
   # ---- SCA: only when a dependency file changed (or full scope)
   if [ "$SCOPE" = "full" ] || changed_match "^${d#./}/?(requirements[^/]*\.txt|pyproject\.toml|uv\.lock)$|^(requirements[^/]*\.txt|pyproject\.toml|uv\.lock)$" >/dev/null; then
     if PA=$(py_tool "$d" pip-audit); then
-      rep="$OUT/$tag-pip-audit.json"
+      rep=".security-audit/$tag-pip-audit.json"
       if [ -f "$d/uv.lock" ] && have uv; then
-        req="$OUT/$tag-uv-export.txt"
+        req=".security-audit/$tag-uv-export.txt"
         uv export --project "$d" --frozen --format requirements-txt --no-hashes --no-emit-project -o "$req" >/dev/null 2>&1
         cmd="$PA -r $req --no-deps --disable-pip -f json -o $rep"; depfile="$d/uv.lock"
+      elif have uv && [ -f "$d/requirements.txt" ] && req=".security-audit/$tag-uv-resolved.txt" \
+           && resolve_reqs "$d" "$req"; then
+        # Resolved by uv: pip-audit's own resolver builds a temporary venv, which crashes on macOS
+        # with uv-managed Python, and is slower everywhere.
+        cmd="$PA -r $req --no-deps --disable-pip -f json -o $rep"; depfile="$d/requirements*.txt"
       elif ls "$d"/requirements*.txt >/dev/null 2>&1; then
         cmd="$PA $(for r in "$d"/requirements*.txt; do printf -- '-r %s ' "$r"; done)-f json -o $rep"; depfile="$d/requirements*.txt"
       else
@@ -246,19 +296,19 @@ for d in $PY_DIRS; do
   fi
   # ---- SAST: Bandit + Ruff on changed .py files, or the whole dir
   if [ "$SCOPE" = "full" ]; then targets=("$d")
-  else mapfile -t targets < <(changed_match "^${d#./}.*\.py$|^[^/]*\.py$" | sed "s#^#./#" | grep "^${d}" ); fi
+  else read_targets < <(changed_match '\.py$' | sed "s#^#./#" | grep "^${d}/"); fi
   [ "${#targets[@]}" -eq 0 ] && continue
   if BD=$(py_tool "$d" bandit); then
-    rep="$OUT/$tag-bandit.json"
+    rep=".security-audit/$tag-bandit.json"
     cmd="$BD -r ${targets[*]} -ll -ii -x ./.venv,./node_modules,./build,./dist -f json -o $rep"
-    $cmd >"$OUT/$tag-bandit.log" 2>&1; rc=$?
+    $BD -r "${targets[@]}" -ll -ii -x ./.venv,./node_modules,./build,./dist -f json -o "$rep" >"$OUT/$tag-bandit.log" 2>&1; rc=$?
     if [ -s "$rep" ]; then
       n=$(jq '.results | length' "$rep")
       if [ "$n" -eq 0 ]; then add_tool bandit "$cmd" PASS
       else
         add_tool bandit "$cmd" FINDINGS; CUR_CAT=SAST
         while IFS=$'\t' read -r sev f l id txt; do
-          f="${f#./}"; f="${f#./}"; add_finding "${sev^}" bandit "$f" "$l" "$id: $txt" "Fix per OWASP/CWE guidance in CLAUDE.md"
+          f="${f#./}"; f="${f#./}"; add_finding "$(cap "$sev")" bandit "$f" "$l" "$id: $txt" "Fix per OWASP/CWE guidance in CLAUDE.md"
         done < <(jq -r '.results[] | [(.issue_severity|ascii_downcase), .filename, (.line_number|tostring), .test_id, .issue_text] | @tsv' "$rep")
       fi
     else
@@ -271,7 +321,7 @@ for d in $PY_DIRS; do
   if RF=$(py_tool "$d" ruff); then
     rep="$OUT/$tag-ruff.json"
     cmd="$RF check --select S --ignore S101 --output-format json --exit-zero ${targets[*]}"
-    $cmd >"$rep" 2>"$OUT/$tag-ruff.log"
+    $RF check --select S --ignore S101 --output-format json --exit-zero "${targets[@]}" >"$rep" 2>"$OUT/$tag-ruff.log"
     if jq -e 'type=="array"' "$rep" >/dev/null 2>&1; then
       n=$(jq 'length' "$rep")
       if [ "$n" -eq 0 ]; then add_tool "ruff (S rules)" "$cmd" PASS
@@ -292,54 +342,109 @@ done
 # =============================================================================
 # 3. Node.js / TypeScript - npm|pnpm|yarn audit (SCA), ESLint security (SAST)
 # =============================================================================
+lock_dir() { # nearest directory, from DIR up to the repo root, holding a lockfile (workspaces keep one at the top)
+  local p="$1"
+  while :; do
+    if [ -f "$p/pnpm-lock.yaml" ] || [ -f "$p/yarn.lock" ] || [ -f "$p/package-lock.json" ]; then echo "$p"; return 0; fi
+    [ "$p" = "." ] && return 1
+    p="$(dirname "$p")"
+  done
+}
+node_rows() { # node_rows TOOL FILE < "severity<TAB>issue<TAB>fix" rows
+  local sev issue fix
+  while IFS=$'\t' read -r sev issue fix; do add_finding "$(cap "$sev")" "$1" "$2" "-" "$issue" "$fix"; done
+}
+eslint_bin() { # eslint_bin DIR -> command, relative to DIR. Workspaces hoist it to a parent; Yarn PnP has no node_modules
+  local p="$1" rel="."
+  while :; do
+    if [ -x "$p/node_modules/.bin/eslint" ]; then echo "$rel/node_modules/.bin/eslint"; return 0; fi
+    if [ -f "$p/.pnp.cjs" ] && have yarn; then
+      (cd "$1" && yarn bin eslint) >/dev/null 2>&1 && { echo "yarn eslint"; return 0; }
+      (cd "$1" && yarn run -T eslint --version) >/dev/null 2>&1 && { echo "yarn run -T eslint"; return 0; }
+    fi
+    [ "$p" = "." ] && return 1
+    p="$(dirname "$p")"; rel="$rel/.."
+  done
+}
+has_security_plugin() { # declared in DIR's package.json or a parent's
+  local p="$1"
+  while :; do
+    jq -e '((.devDependencies // {}) + (.dependencies // {})) | has("eslint-plugin-security")' "$p/package.json" >/dev/null 2>&1 && return 0
+    [ "$p" = "." ] && return 1
+    p="$(dirname "$p")"
+  done
+}
+NODE_AUDITED=" "
+SEV_RE="moderate|high|critical"
+node_sca() { # node_sca DIR: audit the lockfile that covers DIR, once per lockfile
+  local ld mgr name cmd rep rows tag rc ok=0 file="$1/package.json"
+  if ! ld=$(lock_dir "$1"); then
+    add_tool "npm audit" "-" FINDINGS; CUR_CAT=SCA
+    add_finding Medium "npm audit" "$file" "-" "No lockfile: dependency versions are not pinned" "Commit a lockfile (npm install --package-lock-only, pnpm install or yarn install)"
+    return
+  fi
+  case "$NODE_AUDITED" in *" $ld "*) return ;; esac
+  NODE_AUDITED+="$ld "; file="$ld/package.json"
+  if [ -f "$ld/pnpm-lock.yaml" ]; then mgr=pnpm; elif [ -f "$ld/yarn.lock" ]; then mgr=yarn; else mgr=npm; fi
+  name="$mgr audit"
+  if ! have "$mgr"; then unavailable SCA "$name" "$mgr not on PATH."; return; fi
+  tag="node-$(echo "$ld" | tr '/.' '__')"; rep="$OUT/$tag-audit.json"
+  case "$mgr" in
+    pnpm) cmd="pnpm audit --json --audit-level moderate" ;;
+    npm)  cmd="npm audit --json --audit-level=moderate" ;;
+    yarn) # v1 and v2+ have different audit commands; v2+ checks direct dependencies only by default
+      case "$(cd "$ld" && yarn --version 2>/dev/null)" in
+        1.*) mgr=yarn1; cmd="yarn audit --json --level moderate" ;;
+        *)   cmd="yarn npm audit --all --recursive --json --severity moderate" ;;
+      esac ;;
+  esac
+  (cd "$ld" && $cmd) >"$rep" 2>"$OUT/$tag-audit.log"; rc=$?
+  # Only output we recognise counts as a result. Anything else (registry down, proxy error) is not a pass.
+  case "$mgr" in
+    npm) jq -e '.metadata.vulnerabilities' "$rep" >/dev/null 2>&1 && ok=1
+      rows=$(jq -r --arg s "$SEV_RE" '.vulnerabilities // {} | to_entries[] | select(.value.severity|test($s)) |
+        [.value.severity, (.key + " " + ([.value.via[] | objects | (.url // "" | split("/") | last)] | unique | join(" "))),
+         (if .value.fixAvailable==false then "No fix: document, raise PVR"
+          elif (.value.fixAvailable|type)=="object" and .value.fixAvailable.isSemVerMajor then "Major upgrade needed: verify compatibility before fixing"
+          else "npm audit fix (non-breaking)" end)] | @tsv' "$rep" 2>/dev/null) || ok=0 ;;
+    yarn1) jq -es 'any(.[]; .type=="auditSummary")' "$rep" >/dev/null 2>&1 && ok=1
+      rows=$(jq -r --arg s "$SEV_RE" 'select(.type=="auditAdvisory") | .data.advisory | select(.severity|test($s)) |
+        [.severity, "\(.module_name) \(.url // "" | split("/") | last)", "Upgrade to \(.patched_versions) (check compatibility), or document per policy"] | @tsv' "$rep" 2>/dev/null) || ok=0 ;;
+    *) if jq -e '.advisories|type=="object"' "$rep" >/dev/null 2>&1; then ok=1 # pnpm, yarn 2/3
+        rows=$(jq -r --arg s "$SEV_RE" '.advisories[] | select(.severity|test($s)) |
+          [.severity, "\(.module_name) \(.github_advisory_id // (.url // "" | split("/") | last))", "Upgrade to \(.patched_versions) (check compatibility), or document per policy"] | @tsv' "$rep" 2>/dev/null) || ok=0
+      elif [ "$mgr" = yarn ]; then # yarn 4: one JSON object per line; deprecation notices have a text ID
+        rows=$(jq -r --arg s "$SEV_RE" 'select(.children.ID|type=="number") | select(.children.Severity|test($s)) |
+          [.children.Severity, "\(.value) \(.children.URL // "" | split("/") | last)", "Vulnerable: \(.children["Vulnerable Versions"]). Upgrade (check compatibility), or document per policy"] | @tsv' "$rep" 2>/dev/null)
+        if [ $? -ne 0 ]; then ok=0
+        elif [ $rc -eq 0 ] || jq -es 'length>0 and all(.[]; .children.ID)' "$rep" >/dev/null 2>&1; then ok=1; fi
+      fi ;;
+  esac
+  if [ $ok -eq 0 ]; then
+    add_tool "$name" "$cmd" "ERROR (rc=$rc)"; mark SCA UNAVAILABLE
+    NOTES+="- **$name error** in $ld (registry or proxy?): see .security-audit/$tag-audit.json and .log"$'\n'
+  elif [ -z "$rows" ]; then add_tool "$name" "$cmd" PASS
+  else add_tool "$name" "$cmd" FINDINGS; CUR_CAT=SCA; node_rows "$name" "$file" <<< "$rows"
+  fi
+}
 for d in $NODE_DIRS; do
   tag="node-$(echo "$d" | tr '/.' '__')"
   if [ "$SCOPE" = "full" ] || changed_match "^${d#./}/?(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$|^(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$" >/dev/null; then
-    rep="$OUT/$tag-audit.json"
-    if [ -f "$d/pnpm-lock.yaml" ]; then mgr=pnpm; cmd="pnpm audit --json --audit-level moderate"
-    elif [ -f "$d/yarn.lock" ]; then mgr=yarn; cmd="yarn npm audit --json --severity moderate"
-    elif [ -f "$d/package-lock.json" ]; then mgr=npm; cmd="npm audit --json --audit-level=moderate"
-    else mgr=""; fi
-    if [ -z "$mgr" ]; then
-      add_tool "npm audit" "-" FINDINGS; CUR_CAT=SCA
-      add_finding Medium "npm audit" "$d/package.json" "-" "No lockfile: dependency versions are not pinned" "Commit package-lock.json (npm install --package-lock-only)"
-    elif ! have "$mgr"; then
-      unavailable SCA "$mgr audit" "$mgr not on PATH."
-    else
-      (cd "$d" && $cmd) >"$rep" 2>"$OUT/$tag-audit.log"; rc=$?
-      if [ "$mgr" = npm ] && jq -e '.metadata.vulnerabilities' "$rep" >/dev/null 2>&1; then
-        n=$(jq '.metadata.vulnerabilities | (.moderate+.high+.critical)' "$rep")
-        if [ "$n" -eq 0 ]; then add_tool "npm audit" "$cmd" PASS
-        else
-          add_tool "npm audit" "$cmd" FINDINGS; CUR_CAT=SCA
-          while IFS=$'\t' read -r sev name fix; do
-            add_finding "${sev^}" "npm audit" "$d/package.json" "-" "$name ($sev)" "$fix"
-          done < <(jq -r '.vulnerabilities | to_entries[] | select(.value.severity|test("moderate|high|critical")) |
-                 [.value.severity, (.key + " " + ([.value.via[] | objects | (.url // "" | split("/") | last)] | unique | join(" "))),
-                  (if .value.fixAvailable==false then "No fix: document, raise PVR"
-                   elif (.value.fixAvailable|type)=="object" and .value.fixAvailable.isSemVerMajor then "Major upgrade needed: verify compatibility before fixing"
-                   else "npm audit fix (non-breaking)" end)] | @tsv' "$rep")
-        fi
-      elif [ $rc -eq 0 ]; then add_tool "$mgr audit" "$cmd" PASS
-      else
-        add_tool "$mgr audit" "$cmd" FINDINGS; CUR_CAT=SCA
-        add_finding High "$mgr audit" "$d" "-" "Vulnerable dependencies (see .security-audit/$tag-audit.json)" "Upgrade or document per policy"
-      fi
-    fi
+    node_sca "$d"
   fi
   # ---- SAST: ESLint with eslint-plugin-security (must be a local devDependency)
   if [ "$SCOPE" = "full" ]; then targets=(.)
-  else mapfile -t targets < <(changed_match '\.(js|jsx|ts|tsx|mjs|cjs)$' | sed "s#^#./#" | grep "^${d}" | sed "s#^${d}/##"); fi
+  else read_targets < <(changed_match '\.(js|jsx|ts|tsx|mjs|cjs)$' | sed "s#^#./#" | grep "^${d}/" | sed "s#^${d}/##"); fi
   [ "${#targets[@]}" -eq 0 ] && continue
-  if [ ! -x "$d/node_modules/.bin/eslint" ]; then
-    unavailable SAST eslint "not installed in $d/node_modules. Add eslint + eslint-plugin-security as devDependencies (see templates/eslint.config.mjs)."
+  if ! ESL=$(eslint_bin "$d"); then
+    unavailable SAST eslint "not installed for $d. Add eslint + eslint-plugin-security as devDependencies (see templates/eslint.config.mjs) and run the install."
     continue
   fi
   rep="$OUT/$tag-eslint.json"
-  cmd="npx --no-install eslint --format json ${targets[*]}"
-  (cd "$d" && $cmd) >"$rep" 2>"$OUT/$tag-eslint.log"; rc=$?
+  cmd="$ESL --format json ${targets[*]}"
+  (cd "$d" && $ESL --format json "${targets[@]}") >"$rep" 2>"$OUT/$tag-eslint.log"; rc=$?
   if jq -e 'type=="array"' "$rep" >/dev/null 2>&1; then
-    if ! jq -e '((.devDependencies // {}) + (.dependencies // {})) | has("eslint-plugin-security")' "$d/package.json" >/dev/null 2>&1; then
+    if ! has_security_plugin "$d"; then
       add_tool eslint "$cmd" FINDINGS; CUR_CAT=SAST
       add_finding Medium eslint "$d" "-" "eslint-plugin-security is not enabled in the ESLint config" "Add the plugin's recommended config (templates/eslint.config.mjs)"
     fi
@@ -374,7 +479,7 @@ for d in $MVN_DIRS; do
   elif [ -s "$dcr" ]; then
     add_tool "OWASP Dependency-Check" "$cmd" FINDINGS; CUR_CAT=SCA
     while IFS=$'\t' read -r sev file cve; do
-      add_finding "${sev^}" "OWASP DC" "$file" "-" "$cve" "Upgrade if a safe version exists; else document and raise PVR"
+      add_finding "$(cap "$sev")" "OWASP DC" "$file" "-" "$cve" "Upgrade if a safe version exists; else document and raise PVR"
     done < <(jq -r '.dependencies[] | .fileName as $f | .vulnerabilities[]? | select(.severity|test("MEDIUM|HIGH|CRITICAL";"i")) | [(.severity|ascii_downcase), $f, .name] | @tsv' "$dcr")
   else
     add_tool "OWASP Dependency-Check" "$cmd" "ERROR (rc=$rc)"; mark SCA UNAVAILABLE
@@ -414,14 +519,14 @@ done
 # 5. Optional: Terraform / IaC misconfiguration with Trivy (if installed)
 # =============================================================================
 if [ -n "$HAS_TF" ] && have trivy && { [ "$SCOPE" = "full" ] || changed_match '\.tf$|\.tfvars$' >/dev/null; }; then
-  IAC="PASS"; rep="$OUT/trivy-config.json"
+  IAC="PASS"; rep=".security-audit/trivy-config.json"
   cmd="trivy config --severity MEDIUM,HIGH,CRITICAL --exit-code 1 --format json --output $rep ."
   $cmd >"$OUT/trivy.log" 2>&1; rc=$?
   if [ $rc -eq 0 ]; then add_tool "trivy config" "$cmd" PASS
   elif [ -s "$rep" ]; then
     add_tool "trivy config" "$cmd" FINDINGS; CUR_CAT=IAC
     while IFS=$'\t' read -r sev f l id title; do
-      add_finding "${sev^}" trivy "$f" "$l" "$id: $title" "Fix the Terraform resource or document an accepted risk"
+      add_finding "$(cap "$sev")" trivy "$f" "$l" "$id: $title" "Fix the Terraform resource or document an accepted risk"
     done < <(jq -r '.Results[]? | .Target as $t | .Misconfigurations[]? | [(.Severity|ascii_downcase), $t, ((.CauseMetadata.StartLine // 0)|tostring), .ID, .Title] | @tsv' "$rep")
   else add_tool "trivy config" "$cmd" "ERROR (rc=$rc)"; fi
 fi

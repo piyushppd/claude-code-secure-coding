@@ -12,6 +12,10 @@
 # =============================================================================
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# GUI-launched sessions (macOS apps) may not inherit the shell's PATH.
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+# jq.exe on Windows ends lines with CRLF, which would corrupt every value read from it.
+case "${OSTYPE:-}" in msys*|cygwin*) jq() { command jq "$@" | tr -d '\r'; } ;; esac
 INPUT="$(cat)"
 ACTIVE="$(printf '%s' "$INPUT" | jq -r '.stop_hook_active // false' 2>/dev/null)"
 CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)"
