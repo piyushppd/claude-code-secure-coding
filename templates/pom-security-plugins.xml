@@ -10,7 +10,8 @@
     <nvdApiKeyEnvironmentVariable>NVD_API_KEY</nvdApiKeyEnvironmentVariable>
     <failBuildOnCVSS>4</failBuildOnCVSS>              <!-- Medium and above -->
     <formats><format>JSON</format><format>HTML</format></formats>
-    <suppressionFiles><suppressionFile>dependency-check-suppressions.xml</suppressionFile></suppressionFiles>
+    <!-- Only if the file exists (a missing file makes every scan fail):
+    <suppressionFiles><suppressionFile>dependency-check-suppressions.xml</suppressionFile></suppressionFiles> -->
   </configuration>
 </plugin>
 <plugin>

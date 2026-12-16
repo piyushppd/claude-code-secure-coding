@@ -26,8 +26,9 @@ replace SonarQube, Trivy in AWS CodeBuild, Dependabot, GitHub secret scanning, V
 | `templates/` | per repository or dev image | `Dockerfile.dev-tools`, `eslint.config.mjs`, Maven/Gradle plugin snippets, `gitleaks.toml`, `security-exceptions.tsv`, `pre-commit-config.yaml`, `env.example` |
 
 On macOS use `/Library/Application Support/ClaudeCode/` instead of `/etc/claude-code/`; on Windows use
-`C:\Program Files\ClaudeCode\` (the scripts need Git Bash and `jq`; change the hook paths in `managed-settings.json`
-to match). Paths are from the Claude Code docs (settings, memory, skills, hooks), checked 16 Dec 2026.
+`C:\Program Files\ClaudeCode\`. On Windows, install Git for Windows and `jq`, and put the scripts in
+`C:\Program Files\Git\opt\claude-secure-coding\bin`, which Git Bash sees as `/opt/claude-secure-coding/bin`, so the hook
+paths stay the same. Paths are from the Claude Code docs (settings, memory, skills, hooks), checked 16 Dec 2026.
 
 ## How it behaves
 
@@ -70,6 +71,9 @@ exception; protect them with CODEOWNERS.
 6. **Verify:** run `/status` in Claude Code (expect `Enterprise managed settings (file)`), run `/hooks` to see both hooks,
    then run `/security-audit` on a sample repository.
 
+**Minimum version:** the commit gate sets `onFailure: "block"`, which needs Claude Code 2.1.295 or later. Without it, a hook
+that times out or is missing lets the command run. Set `requiredMinimumVersion` in the managed settings if you can.
+
 **Optional hardening:** `allowManagedHooksOnly: true` (ignore project and user hooks) and
 `allowManagedPermissionRulesOnly: true` (ignore project and user allow rules). Both are stricter but can break
 existing team setups, so pilot them first. File-based managed settings do not reach Claude Code cloud sessions;
@@ -102,6 +106,15 @@ use server-managed settings from the claude.ai admin console for those (scripts 
 In a Linux container on 16 Dec 2026 with gitleaks 8.30.0, pip-audit 2.10.1, Bandit 1.9.4, Ruff 0.16.9, ESLint 10 +
 eslint-plugin-security 4.2.1, Maven with SpotBugs 4.10.5.0 + FindSecBugs 1.14.0: sample Python, Node and Java
 projects with planted secrets, vulnerable dependencies and injection flaws were detected and reported; the command guard
-and commit gate were exercised with simulated hook input. Not tested here: Dependency-Check end to end (NVD
-was not reachable from the test environment; the gate correctly reported BLOCKED), Gradle, pnpm/yarn, macOS and
-Windows. Pilot it on one team's repositories before rolling it out.
+and commit gate were exercised with simulated hook input.
+
+On macOS (Apple silicon, stock bash 3.2) on 16 Dec 2026: secret scan, Python, and npm 11, pnpm 12, Yarn 1.22 and Yarn 4
+sample projects and workspaces with a planted vulnerable transitive dependency and an `eval` flaw were detected.
+`tests/run-tests.sh` covers the gate and hooks offline, and `.github/workflows/test.yml` runs it on Linux, macOS and Windows.
+
+Maven and Gradle projects with planted command and SQL injection were detected too. `.github/workflows/dependency-check.yml`
+runs Dependency-Check end to end with the `NVD_API_KEY` repository secret. Without an API key, a first NVD download did not
+finish within an hour, so always set the key and download the database before relying on the commit gate.
+
+Not tested: Claude Code itself running on Windows. Pilot it on one team's
+repositories before rolling it out.

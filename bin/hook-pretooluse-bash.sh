@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# hook-pretooluse-bash.sh - Claude Code PreToolUse hook for the Bash tool
+# hook-pretooluse-bash.sh - Claude Code PreToolUse hook for the Bash and PowerShell tools
 #
 # 1. Guard: denies commands that managed permission rules cannot reliably
 #    match inside pipes or compound commands (curl|sh, sudo, scan bypasses,
@@ -12,7 +12,16 @@
 # =============================================================================
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# GUI-launched sessions (macOS apps) may not inherit the shell's PATH.
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
 INPUT="$(cat)"
+# Without jq the command cannot be read, so nothing could be checked: fail closed.
+if ! command -v jq >/dev/null 2>&1; then
+  echo "Blocked by security policy: jq is not installed, so the command guard cannot run. Install jq on this machine." >&2
+  exit 2
+fi
+# jq.exe on Windows ends lines with CRLF, which would corrupt every value read from it.
+case "${OSTYPE:-}" in msys*|cygwin*) jq() { command jq "$@" | tr -d '\r'; } ;; esac
 CMD="$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)"
 CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)"
 [ -n "$CMD" ] || exit 0
@@ -32,6 +41,8 @@ S='[[:space:]]'; NS='[^;&|]*'; START='(^|[;&|(]'"$S"'*)'
 check() { [[ "$C" =~ $1 ]] && deny "Blocked by security policy: $2"; return 0; }
 check "(curl|wget|iwr|Invoke-WebRequest)${NS}\|${S}*(sudo${S}+)?(ba|z|da|k)?sh(${S}|\$)" \
   "piping a download into a shell. Tools must come from the approved dev image."
+check "(iex|Invoke-Expression)${NS}(iwr|irm|curl|wget|Invoke-WebRequest|Invoke-RestMethod|DownloadString)|(iwr|irm|curl|wget|Invoke-WebRequest|Invoke-RestMethod|DownloadString)${NS}\|${S}*(iex|Invoke-Expression)" \
+  "running a download in PowerShell. Tools must come from the approved dev image."
 check "${START}(sudo|su|doas)${S}" \
   "privilege escalation (sudo/su) is not allowed for the coding agent."
 check "git${S}+commit${NS}(--no-verify|${S}-[a-zA-Z]*n[a-zA-Z]*(${S}|\$))" \
@@ -52,10 +63,17 @@ if [[ "$C" =~ (\.security-audit|SECURITY_AUDIT_REPORT\.md|\.security-exceptions\
 fi
 
 # --- 2. Commit gate ----------------------------------------------------------
-RE_COMMIT="${START}git(${S}+-C${S}+[^[:space:]]+)?${S}+commit(${S}|\$)"
+# Matches git with any global options (-c, -C, --no-pager ...), an env prefix or a full path. A false match only costs a scan.
+RE_COMMIT="(^|[^[:alnum:]_-])git(\.exe)?(${S}+(-[cC]${S}+[^[:space:]]+|--?[^[:space:]]+))*${S}+commit(${S}|[;&|)]|\$)"
 if [[ "$C" =~ $RE_COMMIT ]]; then
-  export CLAUDE_PROJECT_DIR="${CLAUDE_PROJECT_DIR:-${CWD:-$PWD}}"
-  ROOT="$(git -C "$CLAUDE_PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$CLAUDE_PROJECT_DIR")"
+  # Scan the repository the commit goes to: `git -C DIR`, a leading `cd DIR &&`, or the current directory.
+  DIR="${CWD:-${CLAUDE_PROJECT_DIR:-$PWD}}"; T=""
+  RE_C="git${S}+-C${S}+([^[:space:]]+)"; RE_CD="^${S}*cd${S}+([^[:space:];&|]+)${S}*(&&|;)"
+  if [[ "$C" =~ $RE_CD ]]; then T="${BASH_REMATCH[1]}"; T="${T//[\"\']/}"; [[ "$T" == /* || "$T" == [A-Za-z]:* ]] && DIR="$T" || DIR="$DIR/$T"; fi
+  if [[ "$C" =~ $RE_C ]]; then T="${BASH_REMATCH[1]}"; T="${T//[\"\']/}"; [[ "$T" == /* || "$T" == [A-Za-z]:* ]] && DIR="$T" || DIR="$DIR/$T"; fi
+  git -C "$DIR" rev-parse --show-toplevel >/dev/null 2>&1 || DIR="${CLAUDE_PROJECT_DIR:-$PWD}"
+  export CLAUDE_PROJECT_DIR="$DIR"
+  ROOT="$(git -C "$DIR" rev-parse --show-toplevel 2>/dev/null || echo "$DIR")"
   SUMMARY="$("$HERE/security-audit.sh" --scope changed --report "$ROOT/.security-audit/gate-report.md" 2>&1)"
   RC=$?
   if [ $RC -ne 0 ]; then

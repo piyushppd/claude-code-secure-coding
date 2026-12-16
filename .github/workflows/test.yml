@@ -1,0 +1,28 @@
+# Offline regression tests for the gate and hooks on the three desktop platforms.
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  scripts:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash   # Git Bash on Windows, as in Claude Code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: jq --version && jq -e . managed/managed-settings.json > /dev/null
+      - if: runner.os == 'macOS'
+        run: BASH_UNDER_TEST=/bin/bash /bin/bash tests/run-tests.sh
+      - if: runner.os != 'macOS'
+        run: bash tests/run-tests.sh
