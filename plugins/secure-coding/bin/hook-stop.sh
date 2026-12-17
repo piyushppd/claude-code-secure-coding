@@ -14,8 +14,6 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # GUI-launched sessions (macOS apps) may not inherit the shell's PATH.
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
-# jq.exe on Windows ends lines with CRLF, which would corrupt every value read from it.
-case "${OSTYPE:-}" in msys*|cygwin*) jq() { command jq "$@" | tr -d '\r'; } ;; esac
 INPUT="$(cat)"
 ACTIVE="$(printf '%s' "$INPUT" | jq -r '.stop_hook_active // false' 2>/dev/null)"
 CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)"
@@ -40,7 +38,7 @@ fi
 
 {
   echo "SECURITY GATE FAILED on your uncommitted changes. $SUMMARY"
-  echo "Read .security-audit/gate-report.md. Fix each finding following CLAUDE.md, or, where the"
+  echo "Read .security-audit/gate-report.md. Fix each finding following the secure coding standards, or, where the"
   echo "Auto-Fix vs Document-Only policy applies, record it in SECURITY_AUDIT_REPORT.md. Then finish."
   sed -n '/^## Findings/,/^## Final Status/p' "$REPORT" 2>/dev/null | head -40
 } >&2

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# hook-pretooluse-bash.sh - Claude Code PreToolUse hook for the Bash and PowerShell tools
+# hook-pretooluse-bash.sh - Claude Code PreToolUse hook for the Bash tool
 #
 # 1. Guard: denies commands that managed permission rules cannot reliably
 #    match inside pipes or compound commands (curl|sh, sudo, scan bypasses,
@@ -20,8 +20,6 @@ if ! command -v jq >/dev/null 2>&1; then
   echo "Blocked by security policy: jq is not installed, so the command guard cannot run. Install jq on this machine." >&2
   exit 2
 fi
-# jq.exe on Windows ends lines with CRLF, which would corrupt every value read from it.
-case "${OSTYPE:-}" in msys*|cygwin*) jq() { command jq "$@" | tr -d '\r'; } ;; esac
 CMD="$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)"
 CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)"
 [ -n "$CMD" ] || exit 0
@@ -39,10 +37,8 @@ C="$(printf '%s' "$CMD" | tr '\n\t' '  ' | tr -s ' ')"
 # Regexes live in variables: bash needs that for [;&|] inside [[ =~ ]].
 S='[[:space:]]'; NS='[^;&|]*'; START='(^|[;&|(]'"$S"'*)'
 check() { [[ "$C" =~ $1 ]] && deny "Blocked by security policy: $2"; return 0; }
-check "(curl|wget|iwr|Invoke-WebRequest)${NS}\|${S}*(sudo${S}+)?(ba|z|da|k)?sh(${S}|\$)" \
-  "piping a download into a shell. Tools must come from the approved dev image."
-check "(iex|Invoke-Expression)${NS}(iwr|irm|curl|wget|Invoke-WebRequest|Invoke-RestMethod|DownloadString)|(iwr|irm|curl|wget|Invoke-WebRequest|Invoke-RestMethod|DownloadString)${NS}\|${S}*(iex|Invoke-Expression)" \
-  "running a download in PowerShell. Tools must come from the approved dev image."
+check "(curl|wget)${NS}\|${S}*(sudo${S}+)?(ba|z|da|k)?sh(${S}|\$)" \
+  "piping a download into a shell. Install tools with Homebrew yourself (see the guide)."
 check "${START}(sudo|su|doas)${S}" \
   "privilege escalation (sudo/su) is not allowed for the coding agent."
 check "git${S}+commit${NS}(--no-verify|${S}-[a-zA-Z]*n[a-zA-Z]*(${S}|\$))" \
@@ -64,7 +60,7 @@ fi
 
 # --- 2. Commit gate ----------------------------------------------------------
 # Matches git with any global options (-c, -C, --no-pager ...), an env prefix or a full path. A false match only costs a scan.
-RE_COMMIT="(^|[^[:alnum:]_-])git(\.exe)?(${S}+(-[cC]${S}+[^[:space:]]+|--?[^[:space:]]+))*${S}+commit(${S}|[;&|)]|\$)"
+RE_COMMIT="(^|[^[:alnum:]_-])git(${S}+(-[cC]${S}+[^[:space:]]+|--?[^[:space:]]+))*${S}+commit(${S}|[;&|)]|\$)"
 if [[ "$C" =~ $RE_COMMIT ]]; then
   # Scan the repository the commit goes to: `git -C DIR`, a leading `cd DIR &&`, or the current directory.
   DIR="${CWD:-${CLAUDE_PROJECT_DIR:-$PWD}}"; T=""

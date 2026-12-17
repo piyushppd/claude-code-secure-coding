@@ -1,120 +1,171 @@
-# Claude Code secure-coding setup
+# Secure coding for Claude Code (macOS)
 
-A secure-coding setup for Claude Code. It makes Claude Code write code to a common
-secure coding standard and **checks the result automatically** before code can be committed.
+A Claude Code plugin that makes Claude write secure code by default and **checks the result automatically** before
+anything is committed.
 
-It is the **developer-side layer** of the secure SDLC. It catches issues earlier and more cheaply, but it does not
-replace SonarQube, Trivy in AWS CodeBuild, Dependabot, GitHub secret scanning, VA scans or Qualys DAST.
+> **Platform:** macOS (Apple silicon and Intel). Windows support is planned for a future release.
+> **Requires:** Claude Code 2.1.295 or later.
 
-| Layer | Where | Controls |
+## What you get
+
+| Component | What it does |
+|---|---|
+| **Secure coding standards** | Loaded into every session: OWASP Top 10 / CWE Top 25 practices, input validation, injection prevention, auth and session rules, crypto defaults, secrets handling, logging, AI/LLM and Terraform patterns, and a fix-or-document policy for findings. |
+| **Scan when Claude finishes** (Stop hook) | Scans what Claude changed: secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit), and SAST on changed files (Bandit + Ruff, ESLint security rules). Findings send Claude back to fix them. |
+| **Commit gate** (PreToolUse hook) | Before any `git commit` by Claude, runs the full gate, including OWASP Dependency-Check and SpotBugs + FindSecBugs for Java. Findings, or a required tool that is missing, **block the commit**. |
+| **Command guard** | Blocks `curl \| sh`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. |
+| **`/secure-coding:security-audit`** | Full audit of the repository: fixes what is safe to fix, documents the rest, and writes `SECURITY_AUDIT_REPORT.md`. |
+
+This is the **developer-side layer** of a secure SDLC. It catches issues earlier and more cheaply, but it does not
+replace pipeline scanning (for example SonarQube, Trivy), GitHub secret scanning and Dependabot, DAST, penetration
+testing or security review.
+
+## Install (each developer, about 10 minutes)
+
+### 1. Install the scanners
+
+The plugin never installs anything itself. Install the tools once with [Homebrew](https://brew.sh):
+
+```bash
+git clone https://github.com/piyushppd/claude-code-secure-coding.git
+cd claude-code-secure-coding
+brew bundle --file=templates/Brewfile        # jq, gitleaks, uv, node, Java tools, optional trivy
+uv tool install pip-audit && uv tool install bandit && uv tool install ruff
+```
+
+Only Java projects need `openjdk@21`, `maven` and `gradle`; remove those lines from the Brewfile if you don't use Java.
+
+### 2. Install the plugin
+
+In Claude Code:
+
+```
+/plugin install secure-coding --marketplace piyushppd/claude-code-secure-coding
+```
+
+Or in two steps: `/plugin marketplace add piyushppd/claude-code-secure-coding`, then
+`/plugin install secure-coding@secure-coding-tools`. Restart Claude Code (or run `/reload-plugins`).
+
+### 3. Check it works
+
+- `/plugin` lists **secure-coding** as enabled, and `/hooks` shows the SessionStart, PreToolUse and Stop hooks.
+- Ask Claude: *"What secure coding rules are you following?"* It should describe the standards.
+- In a test repository, ask Claude to add `AWS_KEY = "AKIAIOSFODNN7EXAMPLQ"` to a file and commit it. The commit must be blocked.
+- Run `/secure-coding:security-audit` and open `SECURITY_AUDIT_REPORT.md`.
+
+If a required tool is missing, Claude says so at the start of the session and the gate reports **BLOCKED**.
+
+## Set up each repository (tech lead, once)
+
+Copy what applies from `templates/` and commit it:
+
+| File | Copy to | Why |
 |---|---|---|
-| 1. Developer (this package) | Claude Code on the developer's machine or dev container | Secure coding rules, secret scan, SCA, SAST, command guardrails, commit gate |
-| 2. Repository | GitHub | Secret scanning + push protection, Dependabot alerts and fix PRs, CODEOWNERS, branch protection |
-| 3. Build | AWS CodeBuild | SonarQube, Trivy (dependencies, images, Terraform), quality gates |
-| 4. Environment | Dev → UAT → Prod | VA scanning, Qualys DAST, approval gates |
+| `project-claude-settings.json` | `.claude/settings.json` | Prompts everyone who opens the repo in Claude Code to install the plugin, and adds deny rules (secret files, `sudo`, deploys, `--no-verify`). |
+| `eslint.config.mjs` | `eslint.config.mjs` | ESLint 9+ flat config with `eslint-plugin-security`. Run `npm i -D eslint @eslint/js eslint-plugin-security`. |
+| `pom-security-plugins.xml` / `build.gradle.kts-security-snippet` | `pom.xml` / `build.gradle.kts` | OWASP Dependency-Check and SpotBugs + FindSecBugs. |
+| `gitleaks.toml` | `.gitleaks.toml` | Extends the default rules; allowlist only reviewed false positives. |
+| `security-exceptions.tsv` | `.security-exceptions.tsv` | Accepted-risk register (see below). |
+| `env.example` | `.env.example` | Names of required environment variables, never values. |
+| `pre-commit-config.yaml` | `.pre-commit-config.yaml` | gitleaks on commits made by people, not only by Claude. |
 
-## What is in the package
+Also commit your lockfiles, and add CODEOWNERS entries for `.security-exceptions.tsv`, `.gitleaks.toml`,
+`.gitleaksignore` and `.claude/settings.json` so a security reviewer approves changes to them.
 
-| File | Deployed to (Linux / WSL) | Purpose |
-|---|---|---|
-| `managed/CLAUDE.md` | `/etc/claude-code/CLAUDE.md` | Secure coding standards: OWASP/CWE phases, crypto defaults, security context block, fix-vs-document policy, uv rule, AI/LLM patterns |
-| `managed/managed-settings.json` | `/etc/claude-code/managed-settings.json` | Enforced policy: deny rules (secrets files, sudo, deploys, scanner bypass), bypass mode disabled, the two hooks |
-| `managed/skills/security-audit/SKILL.md` | `/etc/claude-code/.claude/skills/security-audit/SKILL.md` | `/security-audit` skill: full audit, triage, `SECURITY_AUDIT_REPORT.md` |
-| `bin/security-audit.sh` | `/opt/claude-secure-coding/bin/` | The scanner: detects Python / Node / Java (Maven, Gradle) per sub-project, runs the tools, writes the report |
-| `bin/hook-stop.sh` | `/opt/claude-secure-coding/bin/` | Stop hook: scans what Claude changed when it finishes a task |
-| `bin/hook-pretooluse-bash.sh` | `/opt/claude-secure-coding/bin/` | Command guard and `git commit` gate |
-| `templates/` | per repository or dev image | `Dockerfile.dev-tools`, `eslint.config.mjs`, Maven/Gradle plugin snippets, `gitleaks.toml`, `security-exceptions.tsv`, `pre-commit-config.yaml`, `env.example` |
+**Java:** Dependency-Check needs an NVD API key ([request one](https://nvd.nist.gov/developers/request-an-api-key)).
+Put it in your shell profile or keychain as `NVD_API_KEY`, never in a file in the repo. The first database download
+takes a while; run `/secure-coding:security-audit` once before relying on the commit gate.
 
-On macOS use `/Library/Application Support/ClaudeCode/` instead of `/etc/claude-code/`; on Windows use
-`C:\Program Files\ClaudeCode\`. On Windows, install Git for Windows and `jq`, and put the scripts in
-`C:\Program Files\Git\opt\claude-secure-coding\bin`, which Git Bash sees as `/opt/claude-secure-coding/bin`, so the hook
-paths stay the same. Paths are from the Claude Code docs (settings, memory, skills, hooks), checked 16 Dec 2026.
+## Daily use
 
-## How it behaves
+- Work as usual. Claude follows the standards; when it finishes a task, changed files are scanned and Claude fixes findings.
+- When Claude commits, the gate runs first. A blocked commit comes with the report at `.security-audit/gate-report.md`.
+- Before a pull request, or after changing dependencies, run `/secure-coding:security-audit`. Add `--history` once per
+  repository to scan the whole git history for secrets.
+- Raw scanner output goes to `.security-audit/`, which ignores itself in git.
 
-1. **While coding**, Claude follows the managed `CLAUDE.md` (guidance, always loaded, cannot be excluded).
-2. **When Claude finishes a task**, the Stop hook scans uncommitted changes only: gitleaks; pip-audit / npm audit
-   only if a dependency file changed; Bandit + Ruff `S` rules or ESLint security rules on changed files. Java
-   build-based tools are skipped here for speed. Findings send Claude back to fix them (once); if they remain, the
-   user sees a warning.
-3. **Before `git commit`**, the PreToolUse hook runs the full gate on all uncommitted changes, including
-   OWASP Dependency-Check and SpotBugs + FindSecBugs for Java. Findings, or a required tool that cannot run, **deny the
-   commit**. The same hook blocks `curl | sh`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, CDK /
-   CloudFormation / kubectl / helm deploys, package publishing, scanners run with `--exit-zero` or `|| true`, and shell
-   edits to the reports, exceptions register or scanner config.
-4. **`/security-audit`** runs everything over the whole repository (add `--history` for git history), fixes what is
-   safe to fix, documents the rest, and writes `SECURITY_AUDIT_REPORT.md` (Summary, Tools Run, Findings, Final Status).
+**Findings Claude cannot fix safely** (no patched version, transitive dependency, major upgrade, false positive, an
+architecture decision, a secret that needs rotating) are documented in `SECURITY_AUDIT_REPORT.md` with the next action.
 
-Raw tool output goes to `.security-audit/` (git-ignored automatically). Exit codes: 0 PASS, 1 FAIL, 2 BLOCKED.
+**Exceptions.** A security reviewer can accept a dependency or Terraform advisory in `.security-exceptions.tsv`
+(advisory id, expiry date, ticket, reason). Every advisory in a finding must be listed, and an entry stops working on
+its expiry date. Secrets use `.gitleaks.toml` / `.gitleaksignore`; SAST uses inline suppressions with a
+`[SECURITY-TRADEOFF]` note. Claude cannot edit these files.
 
-**Exceptions.** Dependency and Terraform findings with no safe fix can be accepted in `.security-exceptions.tsv`
-(advisory id, expiry date, PVR/ticket, reason). Every advisory in a finding must be listed, and an entry stops working
-on its expiry date. Secrets use `.gitleaks.toml` / `.gitleaksignore`; SAST uses inline suppressions with a
-`[SECURITY-TRADEOFF]` note. Claude is denied write access to the register and gitleaks files, so a human approves each
-exception; protect them with CODEOWNERS.
+## Enforce it for a team (IT, optional)
 
-## Deploy
+The plugin alone is opt-in: a developer can disable it. To make it mandatory on managed Macs, deploy
+`managed/managed-settings.json` to `/Library/Application Support/ClaudeCode/managed-settings.json` (root-owned) through
+your MDM, for example as a configuration profile or a script. It force-enables the plugin, adds the deny rules, and turns
+off bypass-permissions mode. Check with `/status`: it shows `Enterprise managed settings`.
 
-1. **Build the dev image** with the tools pre-installed (`templates/Dockerfile.dev-tools`): `jq`, `git`, `gitleaks`,
-   `uv` + `pip-audit`, `bandit`, `ruff`; Node/npm; JDK + Maven/Gradle; optionally `trivy` and `semgrep`. Scan the image with Trivy.
-2. **Place the managed files** (table above) with root ownership and no write access for developers. Use MDM, the
-   dev-container image or your config-management tool. Keep `managed-settings.json` strict JSON (no comments).
-3. **Per repository:** add ESLint 9+ with `eslint-plugin-security` (`templates/eslint.config.mjs`), the Maven or
-   Gradle plugin snippet, `.gitleaks.toml`, `.security-exceptions.tsv` and `.env.example`; commit lockfiles; add
-   CODEOWNERS for those files and `SECURITY_AUDIT_REPORT.md`.
-4. **Java:** request an NVD API key and expose it as `NVD_API_KEY` (from the secrets manager, never in the pom).
-   Dependency-Check downloads the NVD database (slow on first run); point developers at a shared data directory or
-   mirror, and allow `services.nvd.nist.gov` and the CISA KEV feed through the proxy. If that is impractical, use
-   `trivy fs` for Java SCA on the desktop and keep Dependency-Check in CodeBuild.
-5. **Humans' commits:** install `templates/pre-commit-config.yaml` (gitleaks + the same gate) and enable GitHub
-   secret-scanning push protection, so commits made outside Claude Code get the same checks.
-6. **Verify:** run `/status` in Claude Code (expect `Enterprise managed settings (file)`), run `/hooks` to see both hooks,
-   then run `/security-audit` on a sample repository.
+For stricter control, add `"allowManagedHooksOnly": true` (only managed and force-enabled plugin hooks run) and
+`"allowManagedPermissionRulesOnly": true` (only managed permission rules apply). Pilot these first, because they
+override teams' own settings.
 
-**Minimum version:** the commit gate sets `onFailure: "block"`, which needs Claude Code 2.1.295 or later. Without it, a hook
-that times out or is missing lets the command run. Set `requiredMinimumVersion` in the managed settings if you can.
+## Update or remove
 
-**Optional hardening:** `allowManagedHooksOnly: true` (ignore project and user hooks) and
-`allowManagedPermissionRulesOnly: true` (ignore project and user allow rules). Both are stricter but can break
-existing team setups, so pilot them first. File-based managed settings do not reach Claude Code cloud sessions;
-use server-managed settings from the claude.ai admin console for those (scripts still need the dev image).
+- Update: `/plugin marketplace update secure-coding-tools`, then restart Claude Code.
+- Disable or remove: `/plugin`, then choose **secure-coding** and disable or uninstall it.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| Gate says **BLOCKED: … unavailable** | Install the named tool (step 1). Claude Code launched from the Dock may not see your shell PATH; the hooks also look in `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`. |
+| ESLint reported as unavailable | Add `eslint` and `eslint-plugin-security` as devDependencies and the `eslint.config.mjs` template. |
+| Dependency-Check error | Set `NVD_API_KEY`, and let the first database download finish. |
+| Too many `security/detect-object-injection` findings | Review them; suppress confirmed false positives inline with a `[SECURITY-TRADEOFF]` note. |
+| Commit blocked by an old, unrelated issue | The gate scans all uncommitted changes. Fix it, or commit the unrelated change separately. |
+
+## Repository layout
+
+```
+.claude-plugin/marketplace.json        marketplace "secure-coding-tools"
+plugins/secure-coding/
+  .claude-plugin/plugin.json           plugin manifest
+  hooks/hooks.json                     SessionStart, PreToolUse (Bash) and Stop hooks
+  bin/                                 security-audit.sh (the scanner) and the hook scripts
+  skills/security-audit/SKILL.md       /secure-coding:security-audit
+  standards/secure-coding-standards.md the standards loaded every session
+managed/managed-settings.json          optional MDM enforcement (macOS)
+templates/                             per-repository files and the Brewfile
+tests/                                 offline tests (CI on macOS and Linux) and the Dependency-Check end-to-end test
+```
 
 ## Design choices
 
 | Choice | Why |
 |---|---|
-| Complements penetration testing, SAST/DAST platforms and security review; does not replace them | Developer-side scanning cannot give the assurance those provide |
-| Rules in managed `CLAUDE.md`; enforcement in hooks and deny rules | Instructions can be ignored; hooks and permissions cannot |
-| Changed files scanned at task end; full gate at commit; full audit on demand | Same coverage at the points that matter, without slowing every turn |
-| No auto-install: tools pre-installed in the dev image; a missing tool means BLOCKED (fails closed) | Agents must not escalate privileges or pull unvetted binaries |
-| Findings go to `SECURITY_AUDIT_REPORT.md` and chat | Works with Claude Code alone; no extra tooling needed |
-| Plugin versions checked on 16 Dec 2026: Dependency-Check 13.1.0, SpotBugs Maven 4.10.5.0, FindSecBugs 1.14.0, SpotBugs Gradle 6.5.15 | Re-check before use; pinned versions go stale |
-| ESLint flat config | `--ext` and `.eslintrc` were removed in ESLint 9 |
+| Complements pipeline scanners, DAST, penetration testing and security review | Developer-side scanning cannot give the assurance those provide |
+| Standards in context; enforcement in hooks and deny rules | Instructions can be ignored; hooks and permissions cannot |
+| Changed files scanned at task end; full gate at commit; full audit on demand | Coverage at the points that matter, without slowing every turn |
+| No auto-install; a missing tool means BLOCKED | Agents must not escalate privileges or pull unvetted binaries |
+| Python tools run through uv | Project-local, reproducible tool execution |
+| Plugin versions checked 16 Dec 2026: Dependency-Check 13.1.0, SpotBugs Maven 4.10.5.0, FindSecBugs 1.14.0, SpotBugs Gradle 6.5.15 | Re-check before use; pinned versions go stale |
 | ISO dates; PDPA and NRIC/FIN handling | Singapore context |
-| AI/LLM and Terraform patterns; exceptions register with expiry | Common in AWS + Terraform delivery; AI features need OWASP LLM controls |
 
 ## Framework alignment (our mapping)
 
-- **NIST SSDF (SP 800-218 / 800-218A):** PW.4 (reuse well-secured components), PW.5 (secure coding practices),
-  PW.7/PW.8 (review and test code), PS.1 (protect code), RV.1 (identify vulnerabilities).
-- **NIST SP 800-53:** SA-11 (developer testing), SA-15 (development standards), SI-10 (input validation), IA-5 (authenticators), SC-13 (cryptography).
-- **CSA Guidelines and Companion Guide on Securing AI Systems / Agentic AI addendum:** secure development and supply
-  chain in the development stage; least-privilege tools and human approval for consequential agent actions.
+- **NIST SSDF (SP 800-218 / 800-218A):** PW.4, PW.5, PW.7/PW.8, PS.1, RV.1.
+- **NIST SP 800-53:** SA-11, SA-15, SI-10, IA-5, SC-13.
+- **CSA (Singapore) Guidelines and Companion Guide on Securing AI Systems, and the Agentic AI addendum:** secure
+  development and supply chain; least-privilege tools and human approval for consequential agent actions.
 
 ## Tested
 
-In a Linux container on 16 Dec 2026 with gitleaks 8.30.0, pip-audit 2.10.1, Bandit 1.9.4, Ruff 0.16.9, ESLint 10 +
-eslint-plugin-security 4.2.1, Maven with SpotBugs 4.10.5.0 + FindSecBugs 1.14.0: sample Python, Node and Java
-projects with planted secrets, vulnerable dependencies and injection flaws were detected and reported; the command guard
-and commit gate were exercised with simulated hook input.
+- **macOS** (Apple silicon, stock bash 3.2), 16 Dec 2026: secret scan, Python, npm 11, pnpm 12, Yarn 1.22 and Yarn 4
+  projects and workspaces, Maven and Gradle projects, with planted secrets, vulnerable dependencies and injection flaws.
+- **Plugin**: validated with `claude plugin validate` and loaded with Claude Code 2.1.351 (skill, hooks, and the
+  standards injected inline at session start), 17 Dec 2026.
+- **CI**: `tests/run-tests.sh` (gate, hooks and standards size, offline) on macOS and Linux;
+  `dependency-check.yml` runs Dependency-Check end to end with the `NVD_API_KEY` secret.
 
-On macOS (Apple silicon, stock bash 3.2) on 16 Dec 2026: secret scan, Python, and npm 11, pnpm 12, Yarn 1.22 and Yarn 4
-sample projects and workspaces with a planted vulnerable transitive dependency and an `eval` flaw were detected.
-`tests/run-tests.sh` covers the gate and hooks offline, and `.github/workflows/test.yml` runs it on Linux, macOS and Windows.
+## Roadmap
 
-Maven and Gradle projects with planted command and SQL injection were detected too. `.github/workflows/dependency-check.yml`
-runs Dependency-Check end to end with the `NVD_API_KEY` repository secret. Without an API key, a first NVD download did not
-finish within an hour, so always set the key and download the database before relying on the commit gate.
+- Windows support (Git Bash or PowerShell hooks).
+- Optional Semgrep taint analysis in the full audit.
 
-Not tested: Claude Code itself running on Windows. Pilot it on one team's
-repositories before rolling it out.
+## License
+
+MIT

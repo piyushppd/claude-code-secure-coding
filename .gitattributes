@@ -1,2 +1,2 @@
-# Scripts must keep LF endings or bash cannot run them (Windows checkouts).
+# Scripts must keep LF endings or bash cannot run them.
 *.sh text eol=lf

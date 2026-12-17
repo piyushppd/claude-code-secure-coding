@@ -28,7 +28,7 @@ new() { # new NAME DEPENDENCY(group:artifact:version) vulnerable|clean, for TOOL
 }
 run() { # run NAME EXPECTED_RC
   local s=$SECONDS rc rep="$W/$1/.security-audit/r.md"
-  CLAUDE_PROJECT_DIR="$W/$1" bash "$PKG/bin/security-audit.sh" --scope full --report "$rep"; rc=$?
+  CLAUDE_PROJECT_DIR="$W/$1" bash "$PKG/plugins/secure-coding/bin/security-audit.sh" --scope full --report "$rep"; rc=$?
   ok "$1 exit code" "$2" "$rc"; echo "     took $((SECONDS - s)) s"
   [ "$rc" = "$2" ] || { cat "$rep"; tail -n 40 "$W/$1"/.security-audit/*-dc.log; }
 }
