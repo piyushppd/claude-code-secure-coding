@@ -47,30 +47,15 @@
       "Bash(npm publish)"
     ]
   },
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash|PowerShell",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/opt/claude-secure-coding/bin/hook-pretooluse-bash.sh",
-            "timeout": 900,
-            "onFailure": "block"
-          }
-        ]
+  "extraKnownMarketplaces": {
+    "secure-coding-tools": {
+      "source": {
+        "source": "github",
+        "repo": "piyushppd/claude-code-secure-coding"
       }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/opt/claude-secure-coding/bin/hook-stop.sh",
-            "timeout": 300
-          }
-        ]
-      }
-    ]
+    }
+  },
+  "enabledPlugins": {
+    "secure-coding@secure-coding-tools": true
   }
 }

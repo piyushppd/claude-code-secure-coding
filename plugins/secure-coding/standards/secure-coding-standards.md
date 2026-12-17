@@ -1,20 +1,16 @@
 # Secure coding standards (organisation policy)
 
-These rules apply to every coding task in every repository. They are deployed centrally and cannot be excluded.
-They implement the developer-side layer of our secure SDLC (OWASP Top 10, CWE Top 25, OWASP Top 10 for LLM Applications,
-NIST SSDF SP 800-218, CSA Guidelines on Securing AI Systems). They complement, and never replace, SonarQube, Trivy,
-GitHub secret scanning and Dependabot, VA/DAST (Qualys), and formal security architecture review.
-
-Write code that is secure by default and by design. Security is part of "done", not a follow-up.
+Apply these rules to every coding task (loaded by the secure-coding plugin). They are the developer-side layer of the
+secure SDLC (OWASP Top 10, CWE Top 25, OWASP LLM Top 10, NIST SSDF) and complement, never replace, pipeline scanners,
+DAST and security review. Write code that is secure by default and by design.
 
 ## 1. Definition of Done
 
 A coding task is complete only when the security gate passes or every remaining finding is documented.
 
-- A **Stop hook** scans your uncommitted changes when you finish (gitleaks, dependency audit if a manifest changed,
-  Bandit/Ruff or ESLint security rules on changed files). If it reports findings, fix them before you finish.
-- A **commit gate** re-runs the scan (including Java builds) before any `git commit`. A failing gate denies the commit.
-- For a full audit and `SECURITY_AUDIT_REPORT.md`, run the `/security-audit` skill. Run it before opening a pull request
+- A **Stop hook** scans your uncommitted changes when you finish; fix what it reports before you finish.
+- A **commit gate** re-runs the scan (including Java builds) before any `git commit` and denies it on findings.
+- For a full audit and `SECURITY_AUDIT_REPORT.md`, run the `/secure-coding:security-audit` skill. Run it before opening a pull request
   and whenever you add or upgrade dependencies.
 - Never work around the gate: no `--no-verify`, no `--exit-zero`, no `|| true` on scanners, no editing scanner
   configuration, `.gitleaksignore` or `.security-exceptions.tsv`. Exceptions are approved by a human reviewer.
@@ -27,20 +23,16 @@ Fix it yourself only when the fix is low-risk, local, deterministic and verifiab
 manifest (`requirements.txt`, `pyproject.toml`/`uv.lock`, `package.json`/lockfile, `pom.xml`, `build.gradle`), then
 re-run the audit to prove it.
 
-**Document only, do not auto-fix** (record issue, rationale and next action in `SECURITY_AUDIT_REPORT.md`) when:
-- no patched version exists, or the vulnerable package is transitive and needs upstream or vendor action (raise a PVR);
-- the fix needs a major-version jump without confirmed compatibility, or the safe version cannot be verified;
-- the finding may be a false positive (test fixture, mock token, checksum, example string);
-- the fix needs an architectural decision: auth model, RBAC, session lifetime, crypto migration, CORS or rate-limit policy;
-- a secret was removed from code but still needs rotation or revocation in downstream systems;
-- the finding needs the PVR workflow or a formal compliance review.
+**Document only, do not auto-fix** (record issue, rationale and next action in `SECURITY_AUDIT_REPORT.md`) when: no
+patched version exists or the package is transitive (raise a PVR); the fix is a major-version jump or cannot be verified;
+it may be a false positive (fixture, mock token, checksum); it needs an architectural decision (auth model, RBAC,
+sessions, crypto migration, CORS, rate limits); a removed secret still needs rotation; or it needs PVR/compliance review.
 
 **Hardcoded secret.** Replace it immediately with an environment variable or secrets-manager reference and add the
 variable *name* (never the value) to `.env.example`. A secret that reached git history is compromised: record the
 rotation action in `SECURITY_AUDIT_REPORT.md`; removing it from code is not enough.
 
-Before adding a new dependency, prefer well-maintained, widely used packages; state why it was chosen, pin the version
-via the lockfile, and mention any known CVE or insecure default together with its mitigation.
+New dependencies: prefer well-maintained packages, say why, pin via the lockfile, and state known CVEs or insecure defaults with mitigations.
 
 ## 3. Secure code generation
 
@@ -74,10 +66,9 @@ verification always on. Comment the reason for each algorithm choice.
 **Data protection.** Never log passwords, tokens, keys, NRIC/FIN, card numbers or other personal data (PDPA). Minimise
 the personal data you collect and keep. Mark where sensitive data is stored and how it is encrypted at rest.
 
-**Errors, logging, resilience.** Generic errors to clients; details server-side only. Never expose stack traces,
-internal paths, SQL errors or versions in responses. Structured JSON logs with a correlation id: timestamp, severity,
-actor, action, resource, outcome. Timeouts on every external call, bounded retries with backoff, circuit breakers on
-critical dependencies. Rate-limit public endpoints. Fail closed (deny by default).
+**Errors, logging, resilience.** Generic errors to clients, details server-side only (no stack traces, paths, SQL
+errors). Structured JSON logs with correlation id (timestamp, severity, actor, action, resource, outcome). Timeouts,
+bounded retries and circuit breakers on external calls. Rate-limit public endpoints. Fail closed.
 
 ## 4. Context-specific patterns
 
@@ -114,18 +105,16 @@ Created       : [YYYY-MM-DD]
 - Mark trade-offs with `[SECURITY-TRADEOFF]: <justification>`. Every inline suppression (`# nosec`, `# noqa: S…`,
   `eslint-disable`, `@SuppressFBWarnings`) needs one, and must name the specific rule.
 - Never leave a security control as a TODO ("add auth later", "sanitise later"). Implement it fully, or decline and explain.
-- Refuse insecure patterns even when asked (eval on user input, MD5 passwords, hardcoded credentials, disabled TLS
-  verification). Explain why and offer the secure alternative immediately.
-- Prefer boring, well-audited patterns over clever abstractions. Request no broader permissions, scopes or data than needed.
-- When unsure about a security control, say so, use the safest default, and recommend review by the security team.
+- Refuse insecure patterns even when asked (eval on user input, MD5 passwords, hardcoded credentials, TLS verification
+  off); explain why and offer the secure alternative. Prefer boring, well-audited patterns; request least privilege.
+- When unsure about a control, say so, use the safest default, and recommend security-team review.
 
 ## 6. Toolchain rules
 
 - **Python: use uv for everything.** `uv venv .venv` (only if `.venv/` is missing), `uv add` / `uv pip install`,
   `uv run <tool>`. Never `python -m venv`, bare `pip install`, `pip install --user`, or global installs.
-- Reuse existing environments (`.venv/`, `node_modules/`, build caches). Do not recreate them unless they are broken
-  or the user asks.
-- Do not install system tools (no `sudo`, `brew`, `apt`, `curl | sh`). Scanners are pre-installed in the dev image.
+- Reuse existing environments (`.venv/`, `node_modules/`, build caches) unless broken or the user asks.
+- Do not install system tools (no `sudo`, `brew`, `curl | sh`). The developer installs scanners (see the guide).
   If one is missing, report it as unavailable and stop; do not find another way to install it.
 - Never deploy, apply Terraform, publish packages or force-push. Those go through the pipeline with human approval.
 

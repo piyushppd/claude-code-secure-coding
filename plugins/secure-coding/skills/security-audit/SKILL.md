@@ -2,7 +2,7 @@
 name: security-audit
 description: Runs the full developer-side security audit (gitleaks secret scan, dependency audit, SAST, Terraform checks), fixes what is safe to fix, and writes SECURITY_AUDIT_REPORT.md. Use before opening a pull request, after adding or upgrading dependencies, or when the user asks for a security scan, audit or report.
 argument-hint: "[--history]"
-allowed-tools: Bash(/opt/claude-secure-coding/bin/security-audit.sh *) Bash(/opt/claude-secure-coding/bin/security-audit.sh) Read Grep Glob
+allowed-tools: Read Grep Glob
 ---
 
 # Security audit
@@ -13,7 +13,7 @@ Run the organisation's security gate over the whole repository, act on the resul
 ## 1. Run the audit
 
 ```bash
-/opt/claude-secure-coding/bin/security-audit.sh --scope full $ARGUMENTS
+"${CLAUDE_SKILL_DIR}/../../bin/security-audit.sh" --scope full $ARGUMENTS
 ```
 
 Pass `--history` (as the argument) to also scan the full git history for secrets; do this once per repository and
@@ -31,12 +31,12 @@ Exit code 0 = PASS, 1 = FAIL (findings), 2 = BLOCKED (a required tool is unavail
 Tell the user which tool is unavailable and why (from the report's notes). Do not try to install it with sudo, brew,
 apt or `curl | sh`. Project-local fixes that use the project's own toolchain are fine when the user agrees, for example
 `uv pip install pip-audit bandit ruff` into the existing `.venv`, or adding `eslint` and `eslint-plugin-security` as
-devDependencies with the config from the platform templates. Otherwise stop and report.
+devDependencies with the config from the repository templates. Otherwise stop and report.
 
 ## 3. If FAIL: triage every finding
 
 Read the report and the raw files in `.security-audit/`. For each finding decide **fix** or **document only** using
-the policy in the organisation CLAUDE.md (section 2):
+the policy in the secure coding standards (section 2, loaded at session start):
 
 - **Fix** when the change is low-risk, local, deterministic and verifiable: patch or minor dependency upgrades in the
   manifest and lockfile, replacing a hardcoded secret with an environment variable (and adding the name to

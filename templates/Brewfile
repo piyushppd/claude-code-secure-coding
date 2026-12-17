@@ -1,0 +1,12 @@
+# Scanners the secure-coding gate needs on a Mac. Install with: brew bundle --file=templates/Brewfile
+# (Homebrew installs to your user-owned prefix; no sudo needed.)
+brew "jq"
+brew "git"
+brew "gitleaks"
+brew "uv"          # then: uv tool install pip-audit && uv tool install bandit && uv tool install ruff
+brew "node"        # npm audit is built in; ESLint + eslint-plugin-security are per-project devDependencies
+brew "openjdk@21"  # Java projects only
+brew "maven"       # Java projects only
+brew "gradle"      # Java projects only (if the project has no ./gradlew)
+brew "trivy"       # optional: Terraform / IaC checks
+brew "pre-commit"  # optional: gitleaks on commits made by people
