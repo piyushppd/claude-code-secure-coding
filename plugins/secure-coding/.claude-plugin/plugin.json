@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "secure-coding",
+  "displayName": "Secure Coding Guardrails",
+  "version": "1.0.0",
+  "description": "Secure coding standards, a scan of Claude's changes when it finishes, a commit gate that blocks insecure commits, and guardrails on risky commands and secret files. Aligned to NIST SSDF and Singapore CSA guidance. macOS only for now.",
+  "author": {
+    "name": "Piyush Deshmukh",
+    "url": "https://github.com/piyushppd"
+  },
+  "homepage": "https://github.com/piyushppd/claude-code-secure-coding",
+  "repository": "https://github.com/piyushppd/claude-code-secure-coding",
+  "license": "MIT",
+  "keywords": [
+    "security",
+    "secure-coding",
+    "sast",
+    "sca",
+    "secrets",
+    "nist-ssdf",
+    "csa-singapore",
+    "macos"
+  ],
+  "network": {
+    "hosts": [
+      "pypi.org",
+      "registry.npmjs.org",
+      "services.nvd.nist.gov",
+      "www.cisa.gov"
+    ]
+  }
+}

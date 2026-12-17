@@ -24,5 +24,5 @@ RUN uv tool install pip-audit && uv tool install bandit && uv tool install ruff 
 # Claude Code security policy (managed files) and gate scripts
 COPY managed/managed-settings.json managed/CLAUDE.md /etc/claude-code/
 COPY managed/skills/security-audit/SKILL.md /etc/claude-code/.claude/skills/security-audit/SKILL.md
-COPY bin/ /opt/claude-secure-coding/bin/
+COPY plugins/secure-coding/scripts/*.sh /opt/claude-secure-coding/bin/
 RUN chmod 0755 /opt/claude-secure-coding/bin/*.sh && chmod -R go-w /etc/claude-code /opt/claude-secure-coding

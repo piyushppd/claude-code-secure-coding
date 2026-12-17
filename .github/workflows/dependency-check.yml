@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - bin/security-audit.sh
+      - plugins/secure-coding/scripts/security-audit.sh
       - templates/pom-security-plugins.xml
       - templates/build.gradle.kts-security-snippet
       - tests/dependency-check-e2e.sh

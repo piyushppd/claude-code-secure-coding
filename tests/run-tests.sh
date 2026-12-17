@@ -4,7 +4,7 @@
 # logic and shell portability (bash 3.2 on macOS, Git Bash on Windows), not the
 # scanners. Run: bash tests/run-tests.sh
 set -uo pipefail
-BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin" && pwd)"
+BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")/../plugins/secure-coding/scripts" && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 STUB="$T/stub"; mkdir -p "$STUB"; PASSED=0; FAILED=0
 export PATH="$STUB:$PATH"
@@ -132,6 +132,11 @@ deny~npm publish
 deny~yarn npm publish
 deny~gitleaks dir . || true
 deny~echo x > .gitleaks.toml
+deny~claude plugin disable secure-coding@secure-coding-tools
+deny~claude plugin uninstall secure-coding
+deny~echo {} > ~/.claude/settings.json
+deny~rm -rf ~/.claude/plugins/cache
+allow~cat ~/.claude/settings.json
 allow~ls -la
 allow~git status
 allow~npm test
@@ -158,6 +163,48 @@ echo "# stop hook"
 R="$OTHER"; stop() { jq -n --arg d "$R" --argjson a "$1" '{cwd:$d,stop_hook_active:$a}' | CLAUDE_PROJECT_DIR="$R" "$BASH_UNDER_TEST" "$BIN/hook-stop.sh" >"$T/out" 2>&1; echo $?; }
 ok "findings send Claude back" 2 "$(stop false)"
 ok "second time warns only" 0 "$(stop true)"; has "warning shown" systemMessage "$T/out"
+
+echo "# plugin"
+PLUGIN="$(cd "$BIN/.." && pwd)"
+# jq.exe on Windows ends lines with CRLF.
+case "${OSTYPE:-}" in msys*|cygwin*) jq() { command jq "$@" | tr -d '\r'; } ;; esac
+phook() { # phook EVENT JSON -> stdout of the plugin entry point
+  printf '%s' "$2" | "$BASH_UNDER_TEST" "$PLUGIN/scripts/plugin-hook.sh" "$1" 2>"$T/err"
+}
+stub uname 'echo Linux'
+ok "non-macOS: guard inactive" "" "$(phook pretooluse-bash '{"tool_input":{"command":"sudo ls"}}')"
+ok "non-macOS: user told" "true" "$(phook session-start '{}' | jq -r '.systemMessage | test("macOS only")')"
+stub uname 'echo Darwin'
+ok "macOS: command guard runs" deny "$(phook pretooluse-bash '{"tool_input":{"command":"sudo ls"}}' | jq -r .hookSpecificOutput.permissionDecision)"
+ok "macOS: session context added" "true" "$(phook session-start '{}' | jq -r '.hookSpecificOutput.additionalContext | test("secure-coding-standards")')"
+ok "macOS: session context under 10,000 chars" "true" "$(phook session-start '{}' | jq -r '.hookSpecificOutput.additionalContext | length < 10000')"
+fguard() { # fguard TOOL PATH -> allow | deny
+  local out; out="$(jq -n --arg t "$1" --arg f "$2" '{tool_name:$t,tool_input:{file_path:$f}}' | HOME=/Users/dev phook pretooluse-file "$(cat)")"
+  [ -s "$T/err" ] && { cat "$T/err"; return; }
+  if [ -n "$out" ]; then printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision'; else echo allow; fi
+}
+while IFS='~' read -r want tool path; do ok "file guard: $tool $path" "$want" "$(fguard "$tool" "$path")"; done <<'CASES'
+deny~Read~.env
+deny~Read~app/.ENV.production
+allow~Read~.env.example
+deny~Read~/Users/dev/.ssh/id_ed25519
+deny~Read~~/.aws/credentials
+deny~Read~config/secrets/db.yml
+deny~Read~certs/server.key
+deny~Read~infra/terraform.tfstate
+deny~Grep~/Users/dev/.ssh
+allow~Read~src/app.py
+deny~Edit~.gitleaks.toml
+deny~Write~.security-exceptions.tsv
+deny~Write~.claude/settings.json
+deny~Edit~/Users/dev/.claude/plugins/cache/x/hooks/hooks.json
+allow~Edit~src/app.py
+allow~Read~.claude/settings.json
+CASES
+rm -f "$STUB/uname"
+S="$PLUGIN/skills/secure-coding-standards/SKILL.md"; M="$PLUGIN/../../managed/CLAUDE.md"
+ok "plugin standards match managed CLAUDE.md (sections 2-7)" same \
+  "$(cmp -s <(sed -n '/^## 2\. /,$p' "$S") <(sed -n '/^## 2\. /,$p' "$M") && echo same || echo differ)"
 
 echo; echo "$PASSED passed, $FAILED failed ($("$BASH_UNDER_TEST" --version | head -1))"
 [ "$FAILED" -eq 0 ]

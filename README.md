@@ -13,16 +13,50 @@ replace SonarQube, Trivy in AWS CodeBuild, Dependabot, GitHub secret scanning, V
 | 3. Build | AWS CodeBuild | SonarQube, Trivy (dependencies, images, Terraform), quality gates |
 | 4. Environment | Dev → UAT → Prod | VA scanning, Qualys DAST, approval gates |
 
-## What is in the package
+## Install as a Claude Code plugin (macOS)
+
+The repository is also a plugin marketplace with one plugin, `secure-coding`. The plugin is published for **macOS only**
+for now: on any other OS its hooks do nothing and Claude Code shows a notice at session start.
+
+1. Install the tools the gate runs. The plugin never installs anything itself:
+   ```bash
+   brew install jq gitleaks              # required: without them commits are blocked
+   brew install uv && uv tool install pip-audit && uv tool install bandit && uv tool install ruff   # Python projects
+   ```
+   Node projects need npm (or pnpm / Yarn) and ESLint 9+ with `eslint-plugin-security` as devDependencies
+   (`templates/eslint.config.mjs`). Java projects need Maven or Gradle with the snippets in `templates/`.
+2. In Claude Code (2.1.295 or later):
+   ```
+   /plugin marketplace add piyushppd/claude-code-secure-coding
+   /plugin install secure-coding@secure-coding-tools
+   ```
+   From a terminal: `claude plugin marketplace add piyushppd/claude-code-secure-coding`, then
+   `claude plugin install secure-coding@secure-coding-tools`.
+3. Start a new session and run `/hooks` to see the plugin's hooks, then `/secure-coding:security-audit` on a sample repository.
+
+| Plugin part | What it does |
+|---|---|
+| `SessionStart` hook | Adds a summary of the standards to Claude's context and warns if `jq`, `git` or `gitleaks` is missing |
+| `PreToolUse` hook on Bash | Command guard and `git commit` gate (same script as the managed setup) |
+| `PreToolUse` hook on file tools | Stands in for the managed deny rules, which a plugin cannot ship: no reading `.env` files, keys, Terraform state or credentials; no editing the exceptions register, gitleaks config, Claude Code settings or installed plugins |
+| `Stop` hook | Scans what Claude changed when it finishes a task |
+| `secure-coding-standards` skill | The full standards (sections 2 to 7 are identical to `managed/CLAUDE.md`; a test checks this) |
+| `security-audit` skill | `/secure-coding:security-audit`: full audit, triage, `SECURITY_AUDIT_REPORT.md` |
+
+**Plugin or managed settings?** A plugin is installed and can be turned off by the developer, and the guards stop Claude
+from turning it off but not the developer. For enforcement across a team, use the managed setup below, or force the
+plugin on from managed settings with `enabledPlugins` and limit marketplaces with `strictKnownMarketplaces`.
+
+## What is in the package (managed setup)
 
 | File | Deployed to (Linux / WSL) | Purpose |
 |---|---|---|
 | `managed/CLAUDE.md` | `/etc/claude-code/CLAUDE.md` | Secure coding standards: OWASP/CWE phases, crypto defaults, security context block, fix-vs-document policy, uv rule, AI/LLM patterns |
 | `managed/managed-settings.json` | `/etc/claude-code/managed-settings.json` | Enforced policy: deny rules (secrets files, sudo, deploys, scanner bypass), bypass mode disabled, the two hooks |
 | `managed/skills/security-audit/SKILL.md` | `/etc/claude-code/.claude/skills/security-audit/SKILL.md` | `/security-audit` skill: full audit, triage, `SECURITY_AUDIT_REPORT.md` |
-| `bin/security-audit.sh` | `/opt/claude-secure-coding/bin/` | The scanner: detects Python / Node / Java (Maven, Gradle) per sub-project, runs the tools, writes the report |
-| `bin/hook-stop.sh` | `/opt/claude-secure-coding/bin/` | Stop hook: scans what Claude changed when it finishes a task |
-| `bin/hook-pretooluse-bash.sh` | `/opt/claude-secure-coding/bin/` | Command guard and `git commit` gate |
+| `plugins/secure-coding/scripts/security-audit.sh` | `/opt/claude-secure-coding/bin/` | The scanner: detects Python / Node / Java (Maven, Gradle) per sub-project, runs the tools, writes the report |
+| `plugins/secure-coding/scripts/hook-stop.sh` | `/opt/claude-secure-coding/bin/` | Stop hook: scans what Claude changed when it finishes a task |
+| `plugins/secure-coding/scripts/hook-pretooluse-bash.sh` | `/opt/claude-secure-coding/bin/` | Command guard and `git commit` gate |
 | `templates/` | per repository or dev image | `Dockerfile.dev-tools`, `eslint.config.mjs`, Maven/Gradle plugin snippets, `gitleaks.toml`, `security-exceptions.tsv`, `pre-commit-config.yaml`, `env.example` |
 
 On macOS use `/Library/Application Support/ClaudeCode/` instead of `/etc/claude-code/`; on Windows use
@@ -116,5 +150,9 @@ Maven and Gradle projects with planted command and SQL injection were detected t
 runs Dependency-Check end to end with the `NVD_API_KEY` repository secret. Without an API key, a first NVD download did not
 finish within an hour, so always set the key and download the database before relying on the commit gate.
 
-Not tested: Claude Code itself running on Windows. Pilot it on one team's
+The plugin (17 Dec 2026, Claude Code 2.1.351): `claude plugin validate --strict` passes for the plugin and the
+marketplace, it installs from the marketplace into a clean profile, and `tests/run-tests.sh` covers its hooks with
+`uname` stubbed as macOS and as Linux. CI runs the validator on every pull request.
+
+Not tested yet: the plugin in a live Claude Code session on a Mac, and Claude Code itself running on Windows. Pilot it on one team's
 repositories before rolling it out.
