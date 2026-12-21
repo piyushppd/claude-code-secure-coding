@@ -29,6 +29,15 @@ else hits=$(git diff HEAD --name-only -G PLANTED_SECRET 2>/dev/null); fi
 [ -z "$hits" ] && { echo "[]" > "$rep"; exit 0; }
 printf "%s\n" "$hits" | jq -R "{File:., StartLine:1, RuleID:\"stub\"}" | jq -s . > "$rep"; exit 1'
 
+# semgrep stub (optional full-audit step): copies $SG_DIR/out.json (default: no results) to --output and exits with
+# $SG_DIR/rc; records argv. A stub, so a semgrep installed on the test machine never runs here.
+export SG_DIR="$T/sg"; mkdir -p "$SG_DIR"
+stub semgrep '
+echo "$@" >> "$SG_DIR/argv"; out=""; args=("$@")
+for ((i=0;i<${#args[@]};i++)); do [ "${args[$i]}" = --output ] && out="${args[$((i+1))]}"; done
+if [ -f "$SG_DIR/out.json" ]; then cp "$SG_DIR/out.json" "$out"; else echo "{\"results\":[],\"errors\":[]}" > "$out"; fi
+exit "$(cat "$SG_DIR/rc" 2>/dev/null || echo 0)"'
+
 new_repo() { # new_repo NAME -> sets R, with one commit
   R="$T/$1"; mkdir -p "$R"; cd "$R" || exit 1
   git init -q .; git config user.email t@example.com; git config user.name t
@@ -161,6 +170,22 @@ echo x >> README.md; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "go: not 
 touch go.sum; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "go: runs when go.sum changed" 2 "$RC"
 new_repo rust; touch Cargo.lock; SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "rust: Cargo.lock detected" 2 "$RC"
 
+echo "# semgrep (optional, full scope only)"
+SG_BAD='{"results":[{"check_id":"python.lang.security.audit.subprocess-shell-true","path":"app.py","start":{"line":3},"extra":{"severity":"ERROR","message":"shell=True\nis dangerous"}}],"errors":[]}'
+SG_INFO='{"results":[{"check_id":"generic.info","path":"app.py","start":{"line":1},"extra":{"severity":"INFO","message":"note"}}],"errors":[]}'
+new_repo sg; echo 'x=1' > app.py
+SECURITY_AUDIT_HIDE_TOOLS=semgrep audit full; ok "semgrep: not installed is skipped" 0 "$RC"; has "semgrep: skip noted" 'Semgrep skipped' "$REP"
+: > "$SG_DIR/argv"; audit full; ok "semgrep: no results passes" 0 "$RC"; has "semgrep: summary row" '\| Semgrep \| PASS \|' "$REP"
+has "semgrep: metrics off" '--metrics=off' "$SG_DIR/argv"; has "semgrep: default OWASP rules" '--config p/owasp-top-ten' "$SG_DIR/argv"
+: > "$SG_DIR/argv"; SEMGREP_RULES='rules/local.yml, p/secrets' audit full
+has "semgrep: SEMGREP_RULES used" '--config rules/local.yml --config p/secrets' "$SG_DIR/argv"
+echo "$SG_BAD" > "$SG_DIR/out.json"; audit full; ok "semgrep: ERROR result fails" 1 "$RC"
+has "semgrep: finding row, message on one line" '\| High \| semgrep \| app.py \| 3 \| python.lang.security.audit.subprocess-shell-true: shell=True is dangerous' "$REP"
+echo "$SG_INFO" > "$SG_DIR/out.json"; audit full; ok "semgrep: INFO is listed, not failed" 0 "$RC"; has "semgrep: INFO row" '\| Low \| semgrep' "$REP"
+rm "$SG_DIR/out.json"; echo 7 > "$SG_DIR/rc"; audit full; ok "semgrep: error is BLOCKED" 2 "$RC"
+: > "$SG_DIR/argv"; echo 'y=2' >> app.py; audit changed; ok "semgrep: never runs in the gate scopes" 0 "$(wc -l < "$SG_DIR/argv" | tr -d ' ')"
+rm -f "$SG_DIR/rc"
+
 echo "# sonarqube (optional, full scope only)"
 # curl stub: answers the SonarQube Web API from files; records its argv to prove the token is never there.
 stub curl '
@@ -204,6 +229,7 @@ deny~yarn npm publish
 deny~gitleaks dir . || true
 deny~trivy config --exit-code 0 .
 deny~echo x > .gitleaks.toml
+deny~echo DS-0002 >> .trivyignore
 deny~claude plugin disable secure-coding@secure-coding-tools
 deny~claude plugin uninstall secure-coding
 deny~echo {} > ~/.claude/settings.json
@@ -261,6 +287,8 @@ deny~Read~infra/terraform.tfstate
 deny~Grep~/Users/dev/.ssh
 allow~Read~src/app.py
 deny~Edit~.gitleaks.toml
+deny~Write~.semgrepignore
+deny~Write~.trivyignore
 deny~Write~.security-exceptions.tsv
 deny~Write~.claude/settings.json
 deny~Edit~/Users/dev/.claude/plugins/cache/x/hooks/hooks.json

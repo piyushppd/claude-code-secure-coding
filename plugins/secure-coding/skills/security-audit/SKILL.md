@@ -27,6 +27,10 @@ dependency lockfiles of other ecosystems (Go, Rust, .NET, Ruby, PHP, Dart, Swift
 
 Exit code 0 = PASS, 1 = FAIL (findings), 2 = BLOCKED (a required tool is unavailable).
 
+**Optional Semgrep step.** When `semgrep` is installed, the script also runs it (rules from `SEMGREP_RULES`, default
+`p/owasp-top-ten`, metrics off). ERROR and WARNING results fail; INFO results are listed. If it is not installed, the
+report notes that it was skipped; that is not a failure.
+
 **Optional SonarQube step.** When a SonarQube server answers at `SONAR_HOST_URL` (default `http://localhost:9000`) and
 `SONAR_TOKEN` is set, the script also runs `sonar-scanner`, lists bugs, vulnerabilities and security hotspots, and counts
 a failed quality gate as FAIL. Otherwise the report notes that SonarQube was skipped; that is not a failure. Do not start
@@ -51,9 +55,9 @@ the policy in the secure coding standards (section 2, loaded at session start):
   without proven compatibility, it may be a false positive, it needs an architectural decision, a secret needs
   rotation downstream, or it needs the PVR or compliance workflow.
 
-Never suppress a finding to make the gate pass. Inline suppressions (`# nosec B…`, `# noqa: S…`, `eslint-disable-next-line security/…`)
+Never suppress a finding to make the gate pass. Inline suppressions (`# nosec B…`, `# noqa: S…`, `eslint-disable-next-line security/…`, `# nosemgrep: …`)
 are only for confirmed false positives and need a `[SECURITY-TRADEOFF]` comment. Do not edit `.gitleaksignore`,
-`.gitleaks.toml` or `.security-exceptions.tsv`; a human reviewer approves exceptions.
+`.gitleaks.toml`, `.semgrepignore`, `.trivyignore` or `.security-exceptions.tsv`; a human reviewer approves exceptions.
 
 ## 4. Re-run and finalise the report
 
@@ -68,8 +72,8 @@ prose and no copy of the chat.
 - If the overall result is PASS, state **PASS** explicitly.
 - Otherwise list, in a short table: what you fixed, what is documented and needs a human (rotation, PVR, architecture
   decision, exception approval), and what still blocks the commit.
-- If a semantic issue needs deeper analysis (complex input-to-sink data flows), suggest running Semgrep where it is
-  installed: `semgrep scan --config p/owasp-top-ten --error .` This is optional and not part of the gate.
+- If a semantic issue needs deeper analysis (complex input-to-sink data flows) and Semgrep is not installed, suggest
+  installing it so the full audit includes it (see the README).
 
 Remember that this audit is the developer-side layer only. SonarQube, Trivy in CodeBuild, Dependabot, GitHub secret
 scanning and VA/DAST still run in the pipeline.

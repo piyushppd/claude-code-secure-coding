@@ -27,7 +27,7 @@
 # =============================================================================
 set -uo pipefail
 # GUI-launched sessions (macOS apps) may not inherit the shell's PATH.
-export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:${HOME:-}/.local/bin"
 
 SCOPE="full"; FAST=0; HISTORY=0; REPORT=""
 while [ $# -gt 0 ]; do
@@ -676,7 +676,47 @@ if [ -n "$IAC_FILES" ] && iac_in_scope; then
 fi
 
 # =============================================================================
-# 7. Optional: SonarQube (full scope only, so never in the Stop hook or commit gate)
+# 7. Optional: Semgrep (full scope only). Runs when semgrep is installed.
+#    Rules: SEMGREP_RULES, comma-separated local files, folders or registry ids;
+#    default p/owasp-top-ten, which Semgrep downloads from semgrep.dev. Metrics
+#    are off. ERROR/WARNING results fail; INFO results are listed. An installed
+#    Semgrep that cannot run is BLOCKED (uninstall it, or fix SEMGREP_RULES).
+# =============================================================================
+SEMGREP=""
+if [ "$SCOPE" = "full" ]; then
+  if ! have semgrep; then
+    NOTES+="- **Semgrep skipped** (optional): semgrep is not installed (brew install semgrep)."$'\n'
+  else
+    SEMGREP="PASS"; rep=".security-audit/semgrep.json"
+    sg_cmd=(semgrep scan --metrics=off --disable-version-check --quiet --json --output "$rep")
+    IFS=',' read -r -a sg_rules <<< "${SEMGREP_RULES:-p/owasp-top-ten}"
+    for r in "${sg_rules[@]}"; do
+      r="$(printf '%s' "$r" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"; [ -n "$r" ] && sg_cmd+=(--config "$r")
+    done
+    sg_cmd+=(--exclude .security-audit .)
+    cmd="${sg_cmd[*]}"
+    "${sg_cmd[@]}" >"$OUT/semgrep.log" 2>&1; rc=$?
+    if [ $rc -gt 1 ] || ! jq -e '.results | type == "array"' "$rep" >/dev/null 2>&1; then
+      add_tool semgrep "$cmd" "ERROR (rc=$rc)"; mark SEMGREP UNAVAILABLE
+      NOTES+="- **semgrep error** (often: registry rules could not be downloaded; set SEMGREP_RULES to a local rules file): see .security-audit/semgrep.log"$'\n'
+    else
+      rows=$(jq -r '.results[]? | [({"CRITICAL":"critical","ERROR":"high","HIGH":"high","WARNING":"medium","MEDIUM":"medium"}[.extra.severity // ""] // "low"),
+                .path, ((.start.line // 0)|tostring), .check_id, ((.extra.message // "")|gsub("[\\n\\r\\t]+"; " "))] | @tsv' "$rep" 2>/dev/null)
+      if [ -z "$rows" ]; then add_tool semgrep "$cmd" PASS
+      else
+        add_tool semgrep "$cmd" FINDINGS
+        while IFS=$'\t' read -r sev f l id msg; do
+          if [ "$sev" = "low" ]; then CUR_CAT=""; else CUR_CAT=SEMGREP; fi
+          add_finding "$(cap "$sev")" semgrep "$f" "$l" "$id: $msg" "Fix, or justify with a nosemgrep comment and a [SECURITY-TRADEOFF] note"
+        done <<< "$rows"
+        CUR_CAT=""
+      fi
+    fi
+  fi
+fi
+
+# =============================================================================
+# 8. Optional: SonarQube (full scope only, so never in the Stop hook or commit gate)
 #    Server: SONAR_HOST_URL (default http://localhost:9000, e.g. SonarQube
 #    Community in Docker). Token: SONAR_TOKEN. No server, no token or no
 #    sonar-scanner: skipped with a note. A failed quality gate is a FAIL.
@@ -748,7 +788,7 @@ fi
 # =============================================================================
 [ -n "$PY_DIRS$NODE_DIRS$MVN_DIRS$GRADLE_DIRS$OTHER_LOCKS" ] || NOTES+="- No Python, Node.js, Java or other lockfile-based project detected; no dependency audit or language SAST ran."$'\n'
 OVERALL="PASS"
-for v in "$SCA" "$SECRETS" "$SAST" "$IAC" "$SONAR"; do
+for v in "$SCA" "$SECRETS" "$SAST" "$IAC" "$SEMGREP" "$SONAR"; do
   [ "$v" = "FAIL" ] && OVERALL="FAIL"
 done
 [ "$BLOCKED" -eq 1 ] && OVERALL="BLOCKED"
@@ -765,6 +805,7 @@ done
   echo "| Secret Scan | $SECRETS |"
   echo "| SAST | $SAST |"
   [ -n "$IAC" ] && echo "| IaC | $IAC |"
+  [ -n "$SEMGREP" ] && echo "| Semgrep | $SEMGREP |"
   [ -n "$SONAR" ] && echo "| SonarQube | $SONAR |"
   echo "| Overall | $OVERALL |"
   echo
@@ -791,5 +832,5 @@ done
   esac
 } > "$REPORT"
 
-echo "Security gate: $OVERALL (dependency audit $SCA, secrets $SECRETS, SAST $SAST$( [ -n "$IAC" ] && echo ", IaC $IAC")$( [ -n "$SONAR" ] && echo ", SonarQube $SONAR")). Report: ${REPORT#"$ROOT"/}"
+echo "Security gate: $OVERALL (dependency audit $SCA, secrets $SECRETS, SAST $SAST$( [ -n "$IAC" ] && echo ", IaC $IAC")$( [ -n "$SEMGREP" ] && echo ", Semgrep $SEMGREP")$( [ -n "$SONAR" ] && echo ", SonarQube $SONAR")). Report: ${REPORT#"$ROOT"/}"
 case "$OVERALL" in PASS) exit 0 ;; FAIL) exit 1 ;; *) exit 2 ;; esac

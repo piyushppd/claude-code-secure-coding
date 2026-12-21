@@ -101,6 +101,23 @@ committed, it is flagged by every `--history` scan, even after it is removed. Te
 its expiry date. Secrets use `.gitleaks.toml` / `.gitleaksignore`; SAST uses inline suppressions with a
 `[SECURITY-TRADEOFF]` note. Claude cannot edit these files.
 
+## Optional: Semgrep in the full audit
+
+When `semgrep` is installed (`brew install semgrep`), `/secure-coding:security-audit` also runs it across every
+language in the repository, which covers languages the per-language SAST tools do not (Go, C#, PHP, Ruby …).
+It never runs in the Stop hook or the commit gate.
+
+- **Rules:** by default `p/owasp-top-ten`, which Semgrep downloads from the Semgrep registry (semgrep.dev) on each run.
+  For offline or locked-down machines, keep a reviewed copy of the rules in the repository or on the machine and set
+  `SEMGREP_RULES` to it (comma-separated files, folders or registry ids), for example
+  `export SEMGREP_RULES=$HOME/semgrep-rules/owasp.yml`. Registry rules are under the Semgrep Rules License; check it
+  fits your use.
+- **No telemetry:** the audit passes `--metrics=off` and `--disable-version-check`. Your code is not uploaded.
+- **Results:** ERROR and WARNING results fail the audit; INFO results are listed only. An installed Semgrep that cannot
+  run (for example, the registry is unreachable) reports **BLOCKED**: fix `SEMGREP_RULES` or uninstall Semgrep.
+- **False positives:** suppress inline with `# nosemgrep: <rule-id>` and a `[SECURITY-TRADEOFF]` note. Claude cannot edit
+  `.semgrepignore`.
+
 ## Optional: SonarQube Community on your Mac
 
 `/secure-coding:security-audit` can also run a local SonarQube analysis and add its results to
@@ -208,7 +225,6 @@ tests/                                 offline tests (CI on macOS and Linux) and
 ## Roadmap
 
 - Windows support (Git Bash or PowerShell hooks).
-- Optional Semgrep taint analysis in the full audit (SonarQube Community has none).
 
 ## License
 

@@ -59,8 +59,8 @@ if [[ "$C" =~ \.claude(/|\\)(settings(\.local)?\.json|plugins) ]]; then
   check "(${START}(rm|mv|cp|truncate|shred|tee|dd|ln)${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*\.claude)" \
     "Claude Code settings and installed plugins are not changed through the shell. Ask a human."
 fi
-if [[ "$C" =~ (\.security-audit|SECURITY_AUDIT_REPORT\.md|\.security-exceptions\.tsv|\.gitleaks\.toml|\.gitleaksignore|\.semgrepignore) ]]; then
-  check "(${START}(rm|mv|cp|truncate|shred|tee|dd)${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*(\.security-audit|SECURITY_AUDIT_REPORT|security-exceptions|gitleaks|semgrepignore))" \
+if [[ "$C" =~ (\.security-audit|SECURITY_AUDIT_REPORT\.md|\.security-exceptions\.tsv|\.gitleaks\.toml|\.gitleaksignore|\.semgrepignore|\.trivyignore) ]]; then
+  check "(${START}(rm|mv|cp|truncate|shred|tee|dd)${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*(\.security-audit|SECURITY_AUDIT_REPORT|security-exceptions|gitleaks|semgrepignore|trivyignore))" \
     "security reports, the exceptions register and scanner config are not changed through the shell. Record findings in SECURITY_AUDIT_REPORT.md with the Edit tool; exceptions are added by a human reviewer."
 fi
 
