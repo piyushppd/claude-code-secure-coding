@@ -16,7 +16,7 @@
 # Exit codes: 0 PASS | 1 FAIL (findings) | 2 BLOCKED (required tool unavailable)
 #
 # Design rules:
-#   * Never installs anything. Tools must be pre-installed in the dev image.
+#   * Never installs anything. Tools must be installed beforehand (templates/Brewfile).
 #     A missing tool is reported as UNAVAILABLE and the gate fails closed.
 #   * Python tools run through uv when they live in the project's .venv.
 #   * Raw tool output goes to .security-audit/ (self-gitignored).
@@ -41,9 +41,6 @@ done
 case "$SCOPE" in full|changed|staged) ;; *) echo "Invalid --scope: $SCOPE" >&2; exit 64 ;; esac
 
 command -v jq >/dev/null 2>&1 || { echo "BLOCKED: jq is required by the security gate and is not installed." >&2; exit 2; }
-
-# jq.exe on Windows ends lines with CRLF, which would corrupt every value read from it.
-case "${OSTYPE:-}" in msys*|cygwin*) jq() { command jq "$@" | tr -d '\r'; } ;; esac
 
 # --- Locate repository root --------------------------------------------------
 ROOT="${CLAUDE_PROJECT_DIR:-$PWD}"
@@ -145,7 +142,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # (for example installed with `uv tool install`). Never installs.
 py_tool() { # py_tool DIR TOOL -> prints command prefix or returns 1
   local dir="$1" tool="$2"
-  if { [ -x "$dir/.venv/bin/$tool" ] || [ -x "$dir/.venv/Scripts/$tool.exe" ]; } && have uv; then
+  if { [ -x "$dir/.venv/bin/$tool" ]; } && have uv; then
     echo "uv run --project $dir --no-sync $tool"; return 0
   fi
   if have "$tool"; then echo "$tool"; return 0; fi
@@ -195,7 +192,7 @@ HAS_TF=$(find . -maxdepth 5 \( $PRUNE \) -prune -o -type f -name '*.tf' -print -
 # 1. Secret scan - gitleaks (all languages, mandatory)
 # =============================================================================
 if ! have gitleaks; then
-  unavailable SECRETS gitleaks "not on PATH. Pre-install gitleaks in the dev image."
+  unavailable SECRETS gitleaks "not on PATH. Install it: brew install gitleaks."
 else
   GL_ARGS=(--no-banner --redact --exit-code 1 --report-format json)
   [ -f .gitleaks.toml ] && GL_ARGS+=(--config .gitleaks.toml)
@@ -308,7 +305,7 @@ for d in $PY_DIRS; do
       else
         add_tool bandit "$cmd" FINDINGS; CUR_CAT=SAST
         while IFS=$'\t' read -r sev f l id txt; do
-          f="${f#./}"; f="${f#./}"; add_finding "$(cap "$sev")" bandit "$f" "$l" "$id: $txt" "Fix per OWASP/CWE guidance in CLAUDE.md"
+          f="${f#./}"; f="${f#./}"; add_finding "$(cap "$sev")" bandit "$f" "$l" "$id: $txt" "Fix per OWASP/CWE guidance in the secure coding standards"
         done < <(jq -r '.results[] | [(.issue_severity|ascii_downcase), .filename, (.line_number|tostring), .test_id, .issue_text] | @tsv' "$rep")
       fi
     else
@@ -537,7 +534,7 @@ for d in $MVN_DIRS; do
         l="${l#\[ERROR\] }"; sev="${l%%:*}"; l="${l#*: }"; type="${l##* }"
         file="$(printf '%s' "$l" | sed -nE 's/.* (At|at|In) ([^: ]+\.[a-z]+).*/\2/p')"
         line="$(printf '%s' "$l" | sed -nE 's/.*:\[lines? ([0-9-]+)\].*/\1/p')"
-        add_finding "$sev" spotbugs "${file:-$d}" "${line:--}" "$type: $(printf '%s' "$l" | sed -E 's/ \[[^]]*\] (At|In|Obligation) .*//')" "Fix per secure coding standards (CLAUDE.md)"
+        add_finding "$sev" spotbugs "${file:-$d}" "${line:--}" "$type: $(printf '%s' "$l" | sed -E 's/ \[[^]]*\] (At|In|Obligation) .*//')" "Fix per secure coding standards (secure coding standards)"
       done < <(grep -E '^\[ERROR\] (High|Medium): ' "$log")
     else
       add_finding Medium spotbugs "$d" "-" "Build or SpotBugs failure (see .security-audit/$tag-spotbugs.log)" "Fix the build; SpotBugs needs compiled classes"
@@ -566,7 +563,7 @@ for d in $GRADLE_DIRS; do
       sev=Medium; [ "${l%% *}" = H ] && sev=High
       file="$(printf '%s' "$l" | sed -nE 's/.* (At|at) ([^: ]+):\[lines? [0-9-]+\].*/\2/p')"
       line="$(printf '%s' "$l" | sed -nE 's/.*:\[lines? ([0-9-]+)\].*/\1/p')"
-      add_finding "$sev" spotbugs "${file:-$d}" "${line:--}" "$(printf '%s' "$l" | sed -E 's/^[HM] [A-Z] //; s/  (At|Obligation) .*//')" "Fix per secure coding standards (CLAUDE.md)"
+      add_finding "$sev" spotbugs "${file:-$d}" "${line:--}" "$(printf '%s' "$l" | sed -E 's/^[HM] [A-Z] //; s/  (At|Obligation) .*//')" "Fix per secure coding standards (secure coding standards)"
     done < <(grep -E '^[HM] [A-Z] [A-Za-z0-9_]+: ' "$log")
   else
     add_tool "SpotBugs + FindSecBugs" "$cmd" "ERROR (rc=$rc)"; mark SAST UNAVAILABLE
