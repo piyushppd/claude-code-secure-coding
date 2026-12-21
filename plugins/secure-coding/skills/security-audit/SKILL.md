@@ -26,6 +26,11 @@ sub-project of a monorepo, and writes:
 
 Exit code 0 = PASS, 1 = FAIL (findings), 2 = BLOCKED (a required tool is unavailable).
 
+**Optional SonarQube step.** When a SonarQube server answers at `SONAR_HOST_URL` (default `http://localhost:9000`) and
+`SONAR_TOKEN` is set, the script also runs `sonar-scanner`, lists bugs, vulnerabilities and security hotspots, and counts
+a failed quality gate as FAIL. Otherwise the report notes that SonarQube was skipped; that is not a failure. Do not start
+the server, create tokens or install `sonar-scanner` yourself; tell the user how (see the README) if they ask for it.
+
 ## 2. If BLOCKED
 
 Tell the user which tool is unavailable and why (from the report's notes). Do not try to install it with sudo, brew,

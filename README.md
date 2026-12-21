@@ -93,6 +93,37 @@ architecture decision, a secret that needs rotating) are documented in `SECURITY
 its expiry date. Secrets use `.gitleaks.toml` / `.gitleaksignore`; SAST uses inline suppressions with a
 `[SECURITY-TRADEOFF]` note. Claude cannot edit these files.
 
+## Optional: SonarQube Community on your Mac
+
+`/secure-coding:security-audit` can also run a local SonarQube analysis and add its results to
+`SECURITY_AUDIT_REPORT.md`. It runs in the full audit only, never in the Stop hook or the commit gate, because an
+analysis takes minutes.
+
+1. Start SonarQube Community Build in Docker (about 2 GB of memory), then sign in at http://localhost:9000
+   (first login `admin` / `admin`, then change the password):
+   ```bash
+   docker run -d --name sonarqube -p 127.0.0.1:9000:9000 sonarqube:community
+   brew install sonar-scanner
+   ```
+2. In SonarQube, create a token (My Account > Security) and export it before you start Claude Code. Keep it in your
+   keychain or shell profile, never in the repository:
+   ```bash
+   export SONAR_TOKEN=...                       # required
+   export SONAR_HOST_URL=http://localhost:9000  # optional; this is the default
+   ```
+3. Run `/secure-coding:security-audit`. The report gets a **SonarQube** row: bugs, vulnerabilities and security hotspots
+   to review are listed, and a failed quality gate makes the audit **FAIL**. The project key comes from
+   `sonar-project.properties` if the repository has one, otherwise from the folder name. Java projects must be built
+   first, so that SonarQube can read the compiled classes.
+
+If no server answers at `SONAR_HOST_URL`, `SONAR_TOKEN` is unset or `sonar-scanner` is missing, the step is skipped with
+a note and the rest of the audit runs as usual. The token goes to curl on standard input, never on the command line.
+
+**Limits of Community Build:** it has no taint analysis (the injection data-flow rules are in commercial editions), so it
+adds code-quality and pattern-based security rules on top of Bandit, ESLint and SpotBugs rather than deeper injection
+detection. It also analyses only the main branch, so each run replaces the last result for the project; there is no
+branch or pull request analysis.
+
 ## Enforce it for a team (IT, optional)
 
 The plugin alone is opt-in: a developer can disable it. To make it mandatory on managed Macs, deploy
@@ -165,7 +196,7 @@ tests/                                 offline tests (CI on macOS and Linux) and
 ## Roadmap
 
 - Windows support (Git Bash or PowerShell hooks).
-- Optional Semgrep taint analysis in the full audit.
+- Optional Semgrep taint analysis in the full audit (SonarQube Community has none).
 
 ## License
 

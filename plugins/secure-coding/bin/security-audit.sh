@@ -588,11 +588,79 @@ if [ -n "$HAS_TF" ] && have trivy && { [ "$SCOPE" = "full" ] || changed_match '\
 fi
 
 # =============================================================================
+# 6. Optional: SonarQube (full scope only, so never in the Stop hook or commit gate)
+#    Server: SONAR_HOST_URL (default http://localhost:9000, e.g. SonarQube
+#    Community in Docker). Token: SONAR_TOKEN. No server, no token or no
+#    sonar-scanner: skipped with a note. A failed quality gate is a FAIL.
+# =============================================================================
+SONAR=""
+if [ "$SCOPE" = "full" ]; then
+  SQ_URL="${SONAR_HOST_URL:-http://localhost:9000}"; SQ_URL="${SQ_URL%/}"
+  sq_api() { # sq_api PATH -> JSON; the token reaches curl on stdin, never in argv
+    printf 'user = "%s:"\n' "${SONAR_TOKEN:-}" | curl -sS --max-time 30 --config - "$SQ_URL$1" 2>/dev/null
+  }
+  sq_status="$(curl -sS --max-time 5 "$SQ_URL/api/system/status" 2>/dev/null | jq -r '.status // empty' 2>/dev/null)"
+  SQ_JAVA=$(find . -maxdepth 8 \( $PRUNE \) -prune -o -type f -name '*.java' -print -quit 2>/dev/null)
+  SQ_BINS=""
+  if [ -n "$SQ_JAVA" ]; then
+    SQ_BINS=$(find . \( -name node_modules -o -name .git -o -name .venv \) -prune -o -type d \( -path '*/target/classes' -o -path '*/build/classes' \) -print 2>/dev/null | sed 's#^\./##' | paste -sd, -)
+  fi
+  if [ "$sq_status" != "UP" ]; then
+    NOTES+="- **SonarQube skipped** (optional): no SonarQube server is running at $SQ_URL."$'\n'
+  elif [ -z "${SONAR_TOKEN:-}" ]; then
+    NOTES+="- **SonarQube skipped** (optional): SONAR_TOKEN is not set."$'\n'
+  elif ! have sonar-scanner; then
+    NOTES+="- **SonarQube skipped** (optional): sonar-scanner is not installed (brew install sonar-scanner)."$'\n'
+  elif [ -n "$SQ_JAVA" ] && [ -z "$SQ_BINS" ]; then
+    NOTES+="- **SonarQube skipped** (optional): Java sources found but no compiled classes; build the project first."$'\n'
+  else
+    SONAR="PASS"
+    SQ_KEY=""
+    [ -f sonar-project.properties ] && SQ_KEY=$(sed -n 's/^[[:space:]]*sonar\.projectKey[[:space:]]*=[[:space:]]*//p' sonar-project.properties | head -1 | tr -d '\r')
+    [ -n "$SQ_KEY" ] || SQ_KEY=$(basename "$ROOT" | tr -c 'A-Za-z0-9_.:-' '-' | sed 's/-*$//')
+    sq_args=(-Dsonar.host.url="$SQ_URL" -Dsonar.projectKey="$SQ_KEY" -Dsonar.qualitygate.wait=true
+      -Dsonar.qualitygate.timeout=300 -Dsonar.exclusions=.security-audit/**)
+    [ -f sonar-project.properties ] || sq_args+=(-Dsonar.sources=.)
+    [ -n "$SQ_BINS" ] && sq_args+=(-Dsonar.java.binaries="$SQ_BINS")
+    cmd="sonar-scanner -Dsonar.projectKey=$SQ_KEY -Dsonar.qualitygate.wait=true"
+    case "$SQ_URL" in https://*|http://localhost*|http://127.0.0.1*) ;;
+      *) NOTES+="- **SonarQube warning**: $SQ_URL is not HTTPS or localhost, so the token crossed the network unencrypted."$'\n' ;;
+    esac
+    sonar-scanner "${sq_args[@]}" >"$OUT/sonar-scanner.log" 2>&1; rc=$?   # reads SONAR_TOKEN from the environment
+    gate="$(sq_api "/api/qualitygates/project_status?projectKey=$SQ_KEY" | jq -r '.projectStatus.status // empty' 2>/dev/null)"
+    if [ -z "$gate" ] || [ "$gate" = "NONE" ]; then
+      add_tool SonarQube "$cmd" "ERROR (rc=$rc)"; mark SONAR UNAVAILABLE
+      NOTES+="- **SonarQube error**: no quality-gate result for $SQ_KEY. See .security-audit/sonar-scanner.log"$'\n'
+    else
+      sq_api "/api/issues/search?componentKeys=$SQ_KEY&resolved=false&types=VULNERABILITY,BUG&ps=500" > "$OUT/sonarqube-issues.json"
+      sq_api "/api/hotspots/search?projectKey=$SQ_KEY&status=TO_REVIEW&ps=500" > "$OUT/sonarqube-hotspots.json"
+      CUR_CAT=""   # issues are listed; the quality gate decides pass or fail
+      if [ "$gate" = "OK" ]; then sq_fix="Listed for review; the SonarQube quality gate passed"
+      else sq_fix="Fix it, or document it; the SonarQube quality gate failed"; fi
+      while IFS=$'\t' read -r sev f l id msg; do
+        add_finding "$sev" sonarqube "$f" "$l" "$id: $msg" "$sq_fix"
+      done < <(jq -r '.issues[]? | [({"BLOCKER":"Critical","CRITICAL":"High","MAJOR":"Medium"}[.severity // ""] // "Low"),
+                (.component | sub("^[^:]*:"; "")), ((.line // 0)|tostring), .rule, .message] | @tsv' "$OUT/sonarqube-issues.json" 2>/dev/null)
+      while IFS=$'\t' read -r sev f l id msg; do
+        add_finding "$sev" "sonarqube hotspot" "$f" "$l" "$id: $msg" "Review the hotspot in SonarQube and mark it safe or fix it"
+      done < <(jq -r '.hotspots[]? | [({"HIGH":"High","MEDIUM":"Medium"}[.vulnerabilityProbability // ""] // "Low"),
+                (.component | sub("^[^:]*:"; "")), ((.line // 0)|tostring), (.ruleKey // "hotspot"), .message] | @tsv' "$OUT/sonarqube-hotspots.json" 2>/dev/null)
+      if [ "$gate" = "OK" ]; then add_tool SonarQube "$cmd" PASS
+      else
+        add_tool SonarQube "$cmd" "QUALITY GATE $gate"; CUR_CAT=SONAR
+        add_finding High sonarqube "-" 0 "Quality gate $gate for project $SQ_KEY" "Open $SQ_URL/dashboard?id=$SQ_KEY and fix the failing conditions"
+      fi
+      CUR_CAT=""
+    fi
+  fi
+fi
+
+# =============================================================================
 # Report
 # =============================================================================
 [ -n "$PY_DIRS$NODE_DIRS$MVN_DIRS$GRADLE_DIRS" ] || NOTES+="- No Python, Node.js or Java project detected; only the secret scan ran."$'\n'
 OVERALL="PASS"
-for v in "$SCA" "$SECRETS" "$SAST" "$IAC"; do
+for v in "$SCA" "$SECRETS" "$SAST" "$IAC" "$SONAR"; do
   [ "$v" = "FAIL" ] && OVERALL="FAIL"
 done
 [ "$BLOCKED" -eq 1 ] && OVERALL="BLOCKED"
@@ -609,6 +677,7 @@ done
   echo "| Secret Scan | $SECRETS |"
   echo "| SAST | $SAST |"
   [ -n "$IAC" ] && echo "| IaC (Terraform) | $IAC |"
+  [ -n "$SONAR" ] && echo "| SonarQube | $SONAR |"
   echo "| Overall | $OVERALL |"
   echo
   echo "## Tools Run"
@@ -634,5 +703,5 @@ done
   esac
 } > "$REPORT"
 
-echo "Security gate: $OVERALL (dependency audit $SCA, secrets $SECRETS, SAST $SAST$( [ -n "$IAC" ] && echo ", IaC $IAC")). Report: ${REPORT#"$ROOT"/}"
+echo "Security gate: $OVERALL (dependency audit $SCA, secrets $SECRETS, SAST $SAST$( [ -n "$IAC" ] && echo ", IaC $IAC")$( [ -n "$SONAR" ] && echo ", SonarQube $SONAR")). Report: ${REPORT#"$ROOT"/}"
 case "$OVERALL" in PASS) exit 0 ;; FAIL) exit 1 ;; *) exit 2 ;; esac
