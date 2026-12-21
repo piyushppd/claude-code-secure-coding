@@ -193,6 +193,10 @@ if [ -n "$SPACED" ]; then # cannot be scanned reliably: fail closed, never skip 
   PY_DIRS=$(no_spaces "$PY_DIRS"); NODE_DIRS=$(no_spaces "$NODE_DIRS")
   MVN_DIRS=$(no_spaces "$MVN_DIRS"); GRADLE_DIRS=$(no_spaces "$GRADLE_DIRS")
 fi
+# Dependency lockfiles of ecosystems without a dedicated scanner here; Trivy audits them.
+OTHER_LOCKS=$(find . -maxdepth 4 \( $PRUNE \) -prune -o -type f \( -name go.mod -o -name Cargo.lock -o -name packages.lock.json \
+  -o -name packages.config -o -name Directory.Packages.props -o -name Gemfile.lock -o -name composer.lock -o -name pubspec.lock \
+  -o -name Package.resolved -o -name Podfile.lock -o -name mix.lock -o -name conan.lock \) -print 2>/dev/null | sed 's#^\./##' | sort -u)
 # IaC that Trivy checks: Terraform, Dockerfiles, Kubernetes manifests and Helm charts, CloudFormation.
 # YAML/JSON files count only when they look like a Kubernetes or CloudFormation document.
 IAC_FILES=$( {
@@ -587,7 +591,53 @@ for d in $GRADLE_DIRS; do
 done
 
 # =============================================================================
-# 5. IaC misconfiguration - Trivy (required when IaC files are present)
+# 5. Other ecosystems - Trivy (SCA) for Go, Rust, .NET, Ruby, PHP, Dart, Swift,
+#    CocoaPods, Elixir and Conan lockfiles. Python, Node.js and Java keep their own tools.
+# =============================================================================
+TRIVY_SCA_TYPES='["gomod","cargo","nuget","dotnet-core","packages-props","bundler","composer","pub","swift","cocoapods","hex","conan"]'
+other_in_scope() {
+  [ "$SCOPE" = "full" ] && return 0
+  grep -qxF -f "$CHANGED" <<< "$OTHER_LOCKS" 2>/dev/null && return 0
+  changed_match '(^|/)(go\.sum|Cargo\.toml|Gemfile|composer\.json|pubspec\.yaml|Package\.swift|Podfile|mix\.exs|conanfile\.(txt|py)|[^/]*\.(cs|fs|vb)proj)$' >/dev/null
+}
+if [ -n "$OTHER_LOCKS" ] && other_in_scope; then
+  CUR_CAT=SCA
+  first_lock=$(printf '%s\n' "$OTHER_LOCKS" | head -1)
+  if ! have trivy; then
+    unavailable SCA "trivy fs" "dependency lockfile found (for example $first_lock) but trivy is not on PATH. Install it: brew install trivy."
+  else
+    rep=".security-audit/trivy-fs.json"
+    sca_cmd=(trivy fs --skip-version-check --disable-telemetry --scanners vuln --severity MEDIUM,HIGH,CRITICAL
+      --skip-dirs '**/node_modules,**/.venv,**/.terraform,.security-audit' --format json --output "$rep" .)
+    cmd="${sca_cmd[*]}"
+    "${sca_cmd[@]}" >"$OUT/trivy-fs.log" 2>&1; rc=$?
+    # One row per package: every advisory id, the highest severity, the fixed versions Trivy knows.
+    rows=$(jq -r --argjson types "$TRIVY_SCA_TYPES" '
+      [.Results[]? | select(.Type as $x | $types | index($x)) | .Target as $f | .Vulnerabilities[]? | . + {f: $f}]
+      | group_by([.f, .PkgName, .InstalledVersion])[]
+      | [ (max_by({"CRITICAL":4,"HIGH":3,"MEDIUM":2,"LOW":1}[.Severity] // 0).Severity | ascii_downcase),
+          .[0].f, "\(.[0].PkgName) \(.[0].InstalledVersion): \([.[].VulnerabilityID] | unique | join(" "))",
+          ([.[].FixedVersion // empty | split(", ")[] | select(. != "")] | unique
+            | if length == 0 then "" else max_by(ltrimstr("v") | [scan("[0-9]+") | tonumber]) end) ] | @tsv' "$rep" 2>/dev/null)
+    if [ $rc -ne 0 ] || ! jq -e . "$rep" >/dev/null 2>&1; then
+      add_tool "trivy fs" "$cmd" "ERROR (rc=$rc)"; mark SCA UNAVAILABLE
+      NOTES+="- **trivy fs error** (often: the vulnerability database could not be downloaded): see .security-audit/trivy-fs.log"$'\n'
+    elif [ -z "$rows" ]; then
+      add_tool "trivy fs" "$cmd" PASS
+    else
+      add_tool "trivy fs" "$cmd" FINDINGS
+      while IFS=$'\t' read -r sev f issue fixes; do
+        if [ -n "$fixes" ]; then fix="Upgrade to $fixes or later (the highest fixed version listed) and update the lockfile"
+        else fix="No fixed version: document it and track the advisory"; fi
+        add_finding "$(cap "$sev")" trivy "$f" "-" "$issue" "$fix"
+      done <<< "$rows"
+    fi
+  fi
+  CUR_CAT=""
+fi
+
+# =============================================================================
+# 6. IaC misconfiguration - Trivy (required when IaC files are present)
 # =============================================================================
 iac_in_scope() { # full scope, or a changed file is IaC (or Terraform variables / Helm values)
   [ "$SCOPE" = "full" ] && return 0
@@ -623,7 +673,7 @@ if [ -n "$IAC_FILES" ] && iac_in_scope; then
 fi
 
 # =============================================================================
-# 6. Optional: SonarQube (full scope only, so never in the Stop hook or commit gate)
+# 7. Optional: SonarQube (full scope only, so never in the Stop hook or commit gate)
 #    Server: SONAR_HOST_URL (default http://localhost:9000, e.g. SonarQube
 #    Community in Docker). Token: SONAR_TOKEN. No server, no token or no
 #    sonar-scanner: skipped with a note. A failed quality gate is a FAIL.
@@ -693,7 +743,7 @@ fi
 # =============================================================================
 # Report
 # =============================================================================
-[ -n "$PY_DIRS$NODE_DIRS$MVN_DIRS$GRADLE_DIRS" ] || NOTES+="- No Python, Node.js or Java project detected; only the secret scan ran."$'\n'
+[ -n "$PY_DIRS$NODE_DIRS$MVN_DIRS$GRADLE_DIRS$OTHER_LOCKS" ] || NOTES+="- No Python, Node.js, Java or other lockfile-based project detected; no dependency audit or language SAST ran."$'\n'
 OVERALL="PASS"
 for v in "$SCA" "$SECRETS" "$SAST" "$IAC" "$SONAR"; do
   [ "$v" = "FAIL" ] && OVERALL="FAIL"

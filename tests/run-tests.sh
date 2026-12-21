@@ -143,6 +143,23 @@ rm k8s/pod.yaml; printf '{"AWSTemplateFormatVersion":"2010-09-09","Resources":{}
 SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "iac: CloudFormation detected" 2 "$RC"
 rm stack.json; touch main.tf; SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "iac: Terraform detected" 2 "$RC"
 
+echo "# other ecosystems (trivy fs)"
+FS_BAD='{"Results":[{"Target":"go.mod","Class":"lang-pkgs","Type":"gomod","Vulnerabilities":[{"VulnerabilityID":"CVE-2023-39325","PkgName":"golang.org/x/net","InstalledVersion":"v0.1.0","FixedVersion":"0.17.0","Severity":"HIGH"},{"VulnerabilityID":"GO-2024-2687","PkgName":"golang.org/x/net","InstalledVersion":"v0.1.0","FixedVersion":"0.23.0","Severity":"CRITICAL"}]},{"Target":"package-lock.json","Class":"lang-pkgs","Type":"npm","Vulnerabilities":[{"VulnerabilityID":"GHSA-npm-only","PkgName":"minimist","InstalledVersion":"0.0.8","Severity":"HIGH"}]}]}'
+FS_NPM_ONLY='{"Results":[{"Target":"package-lock.json","Class":"lang-pkgs","Type":"npm","Vulnerabilities":[{"VulnerabilityID":"GHSA-npm-only","PkgName":"minimist","InstalledVersion":"0.0.8","Severity":"HIGH"}]}]}'
+new_repo golang; printf 'module x\n\ngo 1.22\n' > go.mod; git add -A; git commit -qm go
+SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "go: lockfile without trivy is BLOCKED" 2 "$RC"; has "go: names trivy fs" 'trivy fs unavailable' "$REP"
+tv fs "$FS_BAD" 0; audit full; ok "go: vulnerable module fails" 1 "$RC"
+has "go: one row per package, highest severity" '\| Critical \| trivy \| go.mod \| - \| golang.org/x/net v0.1.0: CVE-2023-39325 GO-2024-2687' "$REP"
+has "go: highest fixed version" 'Upgrade to 0.23.0 or later' "$REP"
+ok "go: npm results are left to npm audit" 0 "$(grep -c GHSA-npm-only "$REP")"
+printf 'CVE-2023-39325\t2999-01-01\tPVR-3\tok\n' > .security-exceptions.tsv; audit full; ok "go: every advisory must be accepted" 1 "$RC"
+printf 'CVE-2023-39325\t2999-01-01\tPVR-3\tok\nGO-2024-2687\t2999-01-01\tPVR-3\tok\n' > .security-exceptions.tsv; audit full; ok "go: all accepted passes" 0 "$RC"; rm .security-exceptions.tsv
+tv fs "$FS_NPM_ONLY" 0; audit full; ok "go: clean passes" 0 "$RC"
+rm -f "$TV_DIR/fs.json"; echo 1 > "$TV_DIR/fs.rc"; audit full; ok "go: trivy error is BLOCKED" 2 "$RC"
+echo x >> README.md; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "go: not run when no lockfile changed" 0 "$RC"
+touch go.sum; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "go: runs when go.sum changed" 2 "$RC"
+new_repo rust; touch Cargo.lock; SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "rust: Cargo.lock detected" 2 "$RC"
+
 echo "# sonarqube (optional, full scope only)"
 # curl stub: answers the SonarQube Web API from files; records its argv to prove the token is never there.
 stub curl '

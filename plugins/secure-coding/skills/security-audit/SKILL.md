@@ -20,7 +20,8 @@ Pass `--history` (as the argument) to also scan the full git history for secrets
 whenever a secret is suspected to have been committed.
 
 The script never installs anything. It detects Python, Node.js and Java (Maven and Gradle) projects, including each
-sub-project of a monorepo, and IaC (Terraform, Dockerfiles, Kubernetes/Helm, CloudFormation, checked with Trivy), and writes:
+sub-project of a monorepo. Trivy checks IaC (Terraform, Dockerfiles, Kubernetes/Helm, CloudFormation) and the
+dependency lockfiles of other ecosystems (Go, Rust, .NET, Ruby, PHP, Dart, Swift, Elixir). It writes:
 - `SECURITY_AUDIT_REPORT.md` (Summary, Tools Run, Findings, Final Status);
 - raw tool output in `.security-audit/` (git-ignored) for details.
 

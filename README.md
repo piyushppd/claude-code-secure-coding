@@ -11,7 +11,7 @@ anything is committed.
 | Component | What it does |
 |---|---|
 | **Secure coding standards** | Loaded into every session: OWASP Top 10 / CWE Top 25 practices, input validation, injection prevention, auth and session rules, crypto defaults, secrets handling, logging, AI/LLM and Terraform patterns, and a fix-or-document policy for findings. |
-| **Scan when Claude finishes** (Stop hook) | Scans what Claude changed: secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit), SAST on changed files (Bandit + Ruff, ESLint security rules), and IaC misconfiguration if a Terraform, Dockerfile, Kubernetes/Helm or CloudFormation file changed (Trivy). Findings send Claude back to fix them. |
+| **Scan when Claude finishes** (Stop hook) | Scans what Claude changed: secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit, and Trivy for Go, Rust, .NET, Ruby, PHP, Dart, Swift and Elixir lockfiles), SAST on changed files (Bandit + Ruff, ESLint security rules), and IaC misconfiguration if a Terraform, Dockerfile, Kubernetes/Helm or CloudFormation file changed (Trivy). Findings send Claude back to fix them. |
 | **Commit gate** (PreToolUse hook) | Before any `git commit` by Claude, runs the full gate, including OWASP Dependency-Check and SpotBugs + FindSecBugs for Java. Findings, or a required tool that is missing, **block the commit**. |
 | **Command guard** | Blocks `curl \| sh`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. |
 | **File guard** (PreToolUse hook) | Claude cannot read `.env` files, private keys, Terraform state or cloud, SSH and registry credentials, and cannot edit the exceptions register, gitleaks config, Claude Code settings or installed plugins. It also blocks turning the plugin off from the shell. A plugin cannot ship deny rules, so this hook enforces them wherever the plugin is installed. |
@@ -35,8 +35,10 @@ uv tool install pip-audit && uv tool install bandit && uv tool install ruff
 ```
 
 Only Java projects need `openjdk@21`, `maven` and `gradle`; remove those lines from the Brewfile if you don't use Java.
-`trivy` is required in any repository with Terraform, Dockerfiles, Kubernetes or Helm manifests, or CloudFormation:
-if those files are present and Trivy is missing, the gate reports **BLOCKED**.
+`trivy` is required in any repository with Terraform, Dockerfiles, Kubernetes or Helm manifests, CloudFormation, or a
+Go, Rust, .NET, Ruby, PHP, Dart, Swift, CocoaPods, Elixir or Conan lockfile: if those files are present and Trivy is
+missing, the gate reports **BLOCKED**. Commit the lockfile (`Cargo.lock`, `Gemfile.lock`, `composer.lock`,
+`packages.lock.json` …); without one, Trivy cannot see the resolved versions.
 
 ### 2. Install the plugin
 
