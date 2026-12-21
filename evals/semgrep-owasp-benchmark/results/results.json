@@ -6,7 +6,7 @@
     "date": "2026-12-21",
     "model": "claude-opus-5-5",
     "effort": "medium",
-    "backend": null,
+    "backend": "claude-cli",
     "seed": 20261221
   },
   "semgrep": {
@@ -379,5 +379,131 @@
     "second finding on the same test case": 458,
     "CWE does not match the test's category": 307
   },
-  "triage": null
+  "triage": {
+    "sample": 300,
+    "sample_real": 208,
+    "sample_false": 92,
+    "semgrep_precision_in_sample": {
+      "value": 0.6933333333333334,
+      "k": 208,
+      "n": 300,
+      "ci95": [
+        0.6389827786899308,
+        0.7427950950442781
+      ]
+    },
+    "verdicts": {
+      "true_positive": 192,
+      "uncertain": 20,
+      "false_positive": 88
+    },
+    "errors": 0,
+    "thresholds": {
+      "low": {
+        "kept": 212,
+        "precision": {
+          "value": 0.9811320754716981,
+          "k": 208,
+          "n": 212,
+          "ci95": [
+            0.952498650465352,
+            0.9926388948456539
+          ]
+        },
+        "triage_recall": {
+          "value": 1.0,
+          "k": 208,
+          "n": 208,
+          "ci95": [
+            0.98186569587843,
+            1.0
+          ]
+        },
+        "false_positives_removed": {
+          "value": 0.9565217391304348,
+          "k": 88,
+          "n": 92,
+          "ci95": [
+            0.8934815767361863,
+            0.9829645593884193
+          ]
+        },
+        "real_findings_dismissed": 0,
+        "end_to_end_recall": 0.8819787985865725
+      },
+      "medium": {
+        "kept": 212,
+        "precision": {
+          "value": 0.9811320754716981,
+          "k": 208,
+          "n": 212,
+          "ci95": [
+            0.952498650465352,
+            0.9926388948456539
+          ]
+        },
+        "triage_recall": {
+          "value": 1.0,
+          "k": 208,
+          "n": 208,
+          "ci95": [
+            0.98186569587843,
+            1.0
+          ]
+        },
+        "false_positives_removed": {
+          "value": 0.9565217391304348,
+          "k": 88,
+          "n": 92,
+          "ci95": [
+            0.8934815767361863,
+            0.9829645593884193
+          ]
+        },
+        "real_findings_dismissed": 0,
+        "end_to_end_recall": 0.8819787985865725
+      },
+      "high": {
+        "kept": 212,
+        "precision": {
+          "value": 0.9811320754716981,
+          "k": 208,
+          "n": 212,
+          "ci95": [
+            0.952498650465352,
+            0.9926388948456539
+          ]
+        },
+        "triage_recall": {
+          "value": 1.0,
+          "k": 208,
+          "n": 208,
+          "ci95": [
+            0.98186569587843,
+            1.0
+          ]
+        },
+        "false_positives_removed": {
+          "value": 0.9565217391304348,
+          "k": 88,
+          "n": 92,
+          "ci95": [
+            0.8934815767361863,
+            0.9829645593884193
+          ]
+        },
+        "real_findings_dismissed": 0,
+        "end_to_end_recall": 0.8819787985865725
+      }
+    },
+    "accuracy_at_medium": {
+      "value": 0.9866666666666667,
+      "k": 296,
+      "n": 300,
+      "ci95": [
+        0.9662239391535501,
+        0.9948031223153204
+      ]
+    }
+  }
 }

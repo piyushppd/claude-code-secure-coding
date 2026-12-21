@@ -16,7 +16,7 @@ anything is committed.
 | **Command guard** | Blocks `curl \| sh`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. |
 | **File guard** (PreToolUse hook) | Claude cannot read `.env` files, private keys, Terraform state or cloud, SSH and registry credentials, and cannot edit the exceptions register, gitleaks config, Claude Code settings or installed plugins. It also blocks turning the plugin off from the shell. A plugin cannot ship deny rules, so this hook enforces them wherever the plugin is installed. |
 | **`/secure-coding:security-audit`** | Full audit of the repository: fixes what is safe to fix, documents the rest, and writes `SECURITY_AUDIT_REPORT.md`. |
-| **AI triage** (optional) | Merges gitleaks, SonarQube, Semgrep or any SARIF output into one SARIF file, then has Claude mark each finding true positive, false positive or uncertain with a rationale. Measured against the OWASP Benchmark, not assumed: see [the eval](evals/semgrep-owasp-benchmark/README.md). |
+| **AI triage** (optional) | Merges gitleaks, SonarQube, Semgrep or any SARIF output into one SARIF file, then has Claude mark each finding true positive, false positive or uncertain with a rationale. Measured against the OWASP Benchmark: 69.3% → 98.1% precision with no real finding dismissed ([eval](evals/semgrep-owasp-benchmark/README.md)). |
 
 This is the **developer-side layer** of a secure SDLC. It catches issues earlier and more cheaply, but it does not
 replace pipeline scanning (for example SonarQube, Trivy), GitHub secret scanning and Dependabot, DAST, penetration
@@ -131,8 +131,13 @@ branch or pull request analysis.
 
 ## Optional: AI triage of findings
 
-Scanners report many findings that are not exploitable. The triage step reads each finding with its source code and
-says whether it is real, so people review the likely-real ones first.
+The plugin already sends scanner findings back to Claude to fix (Stop hook) and blocks commits until they are fixed or
+documented (commit gate). Triage adds the missing decision in that loop: **which findings deserve a fix.** Without it,
+Claude treats every finding as real; on the OWASP Benchmark about 30% of Semgrep's findings are false positives, so it
+would either change safe code or explain findings away with nobody checking.
+
+The loop: **scan → triage → Claude fixes the real findings and writes up the false positives for human review → rescan
+to confirm.**
 
 ```bash
 T=plugins/secure-coding/triage   # in the installed plugin, ask Claude to run it from /secure-coding:security-audit
@@ -158,7 +163,9 @@ uv run $T/ai_triage.py .security-audit/findings.sarif --backend claude-cli \
 
 **How good is it?** [evals/semgrep-owasp-benchmark](evals/semgrep-owasp-benchmark/README.md) scores Semgrep alone
 and Semgrep + AI triage on the OWASP Benchmark for Java (2,740 labelled cases) with blinded code, and reports precision,
-triage recall and false positives removed with confidence intervals. Semgrep alone: 69.3% precision, 88.2% recall.
+triage recall and false positives removed with confidence intervals. On a 300-finding sample, triage raised precision
+from 69.3% to **98.1%**, kept all 208 real findings and removed 88 of 92 false positives (Claude Opus 5.5; see the eval
+for the caveats, including that the Benchmark is public).
 
 ## Enforce it for a team (IT, optional)
 

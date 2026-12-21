@@ -69,7 +69,8 @@ Add Semgrep first if the user wants it: `semgrep scan --metrics=off --sarif -o .
 (the normaliser picks up any `*.sarif` in `.security-audit/`). Use `--backend api` when an Anthropic API key is set
 instead of a Claude Code sign-in. Treat the triage as advice: an AI "false positive" is a suppression `underReview`,
 never a reason to skip a fix or to edit the exceptions files, and it does not change PASS or FAIL. Use it to order
-the work and add its rationale to the **Recommended Fix** column of findings you document.
+the work: fix the `true_positive` and `uncertain` findings first (step 3), document each `false_positive` with the
+triage rationale in the **Recommended Fix** column for a reviewer to accept, then re-run the audit (step 4) to confirm.
 
 ## 4. Re-run and finalise the report
 

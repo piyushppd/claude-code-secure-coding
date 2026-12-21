@@ -25,4 +25,18 @@ Findings left out of scope: 458 second finding on the same test case, 307 CWE do
 | xpathi | 35 | 27 | 51.9% (34–69) | 93.3% (70–99) | 65.0% (43–82) |
 | xss | 455 | 310 | 65.2% (60–70) | 82.1% (77–86) | 51.7% (45–58) |
 
+## Semgrep + AI triage
+
+Model `claude-opus-5-5` (effort medium, backend claude-cli), stratified sample of 300 in-scope findings (208 real, 92 false), seed 20261221, blinded code. Verdicts: 88 false_positive, 192 true_positive, 20 uncertain.
+
+Semgrep precision on this sample: 69.3% (64–74).
+
+A finding is dismissed only when the model says false_positive at or above the threshold.
+
+| Dismiss at confidence ≥ | Precision after triage | Triage recall (real kept) | False positives removed | Real findings dismissed | End-to-end recall |
+|---|---|---|---|---|---|
+| low | 98.1% (95–99) | 100.0% (98–100) | 95.7% (89–98) | 0 | 88.2% |
+| medium | 98.1% (95–99) | 100.0% (98–100) | 95.7% (89–98) | 0 | 88.2% |
+| high | 98.1% (95–99) | 100.0% (98–100) | 95.7% (89–98) | 0 | 88.2% |
+
 Brackets are 95% Wilson confidence intervals.
