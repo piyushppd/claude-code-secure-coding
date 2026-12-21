@@ -204,6 +204,7 @@ tests/                                 offline tests (CI on macOS and Linux) and
 | No auto-install; a missing tool means BLOCKED | Agents must not escalate privileges or pull unvetted binaries |
 | Python tools run through uv | Project-local, reproducible tool execution |
 | Plugin versions checked 16 Dec 2026: Dependency-Check 13.1.0, SpotBugs Maven 4.10.5.0, FindSecBugs 1.14.0, SpotBugs Gradle 6.5.15 | Re-check before use; pinned versions go stale |
+| Trivy runs with empty `trivy.yaml` and `.trivyignore`, telemetry and version check off | Repository files cannot lower the threshold or hide findings; accepted risks go in the expiring exceptions register |
 | ISO dates; PDPA and NRIC/FIN handling | Singapore context |
 
 ## Framework alignment (our mapping)
@@ -221,6 +222,9 @@ tests/                                 offline tests (CI on macOS and Linux) and
   standards injected inline at session start), 17 Dec 2026.
 - **CI**: `tests/run-tests.sh` (gate, hooks and standards size, offline) on macOS and Linux;
   `dependency-check.yml` runs Dependency-Check end to end with the `NVD_API_KEY` secret.
+- **Trivy 0.77.0 and Semgrep 1.190.0** (Linux, 21 Dec 2026): IaC findings in a Dockerfile and a Kubernetes manifest,
+  Go module advisories, a `.trivyignore` that no longer hides findings, and Semgrep with a local rules file. Not yet
+  run on a Mac, and the registry ruleset `p/owasp-top-ten` was not reachable from the test machine.
 
 ## Roadmap
 
