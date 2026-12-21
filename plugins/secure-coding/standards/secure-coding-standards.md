@@ -35,7 +35,7 @@ rotation action in `SECURITY_AUDIT_REPORT.md`; removing it from code is not enou
 **Sample keys.** In docs and tests, describe a key's format; never print a realistic fake key. It trips secret scans of the
 whole git history even after removal. Tests that need one build it at run time.
 
-New dependencies: prefer well-maintained packages, say why, pin via the lockfile, and state known CVEs or insecure defaults with mitigations.
+New dependencies: prefer well-maintained packages (no end-of-life versions), say why, pin via the lockfile, and state known CVEs or insecure defaults with mitigations.
 
 ## 3. Secure code generation
 
@@ -77,7 +77,7 @@ bounded retries and circuit breakers on external calls. Rate-limit public endpoi
 
 | Context | Mandatory patterns |
 |---|---|
-| Web APIs (REST/GraphQL) | Schema validation, auth middleware, rate limiting, explicit CORS allowlist, HTTPS only, request size limits, GraphQL depth/complexity limits |
+| Web APIs (REST/GraphQL) | Schema validation, auth middleware, rate limiting, explicit CORS allowlist, HTTPS only, bind dev servers to 127.0.0.1, request size limits, GraphQL depth/complexity limits |
 | Database access | Parameterised queries / safe ORM use, least-privilege DB user, query timeouts, credentials from secrets manager |
 | File operations | Path-traversal prevention, file-type allowlist (check content, not just extension), size limits, temp-file cleanup, no user-controlled paths |
 | Authentication flows | argon2id/bcrypt, lockout or throttling, MFA hooks, secure session lifecycle and logout |
@@ -85,7 +85,7 @@ bounded retries and circuit breakers on external calls. Rate-limit public endpoi
 | Frontend/UI | CSP, XSS prevention, no tokens or PII in localStorage, Subresource Integrity for CDN assets |
 | CLI tools and scripts | Argument arrays (no shell interpolation), validate paths and args, no secrets in argv |
 | Background jobs/queues | Message schema validation, idempotency keys, dead-letter queues, poison-message handling |
-| Containers | Non-root user, read-only root filesystem, minimal pinned base image, no secrets in image layers or env blocks |
+| Containers | Non-root numeric `USER`, read-only root filesystem, minimal pinned base image, no secrets in image layers or env blocks |
 | Terraform / IaC | Least-privilege IAM, encryption at rest and in transit, no public buckets or 0.0.0.0/0 ingress, no secrets in `.tf`/`.tfvars`, remote state encrypted |
 | LLM / AI features | Treat model output as untrusted input (validate before use as code, SQL, HTML or tool arguments); separate system instructions from user and retrieved content; least-privilege tools with allowlists; human approval for consequential actions; no secrets or unneeded personal data in prompts; log prompts and tool calls without sensitive data |
 
