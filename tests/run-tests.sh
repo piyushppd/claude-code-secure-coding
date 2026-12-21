@@ -130,6 +130,11 @@ deny~npm publish
 deny~yarn npm publish
 deny~gitleaks dir . || true
 deny~echo x > .gitleaks.toml
+deny~claude plugin disable secure-coding@secure-coding-tools
+deny~claude plugin uninstall secure-coding
+deny~echo {} > ~/.claude/settings.json
+deny~rm -rf ~/.claude/plugins/cache
+allow~cat ~/.claude/settings.json
 allow~ls -la
 allow~git status
 allow~npm test
@@ -162,6 +167,32 @@ echo "# session start"
 SS_OUT="$(PATH="/usr/bin:/bin" "$BASH_UNDER_TEST" "$BIN/session-start.sh" </dev/null)"
 ok "standards loaded" yes "$(printf '%s' "$SS_OUT" | grep -q '^# Secure coding standards' && echo yes)"
 ok "standards fit inline (<9800 chars, with tool warning)" yes "$([ "$(printf '%s' "$SS_OUT" | wc -m)" -lt 9800 ] && echo yes)"
+
+echo "# file guard"
+fguard() { # fguard TOOL PATH -> allow | deny
+  local out; out="$(jq -n --arg t "$1" --arg f "$2" '{tool_name:$t,tool_input:{file_path:$f}}' \
+    | HOME=/Users/dev "$BASH_UNDER_TEST" "$BIN/hook-file-guard.sh" 2>"$T/err")"
+  [ -s "$T/err" ] && { cat "$T/err"; return; }
+  if [ -n "$out" ]; then printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision'; else echo allow; fi
+}
+while IFS='~' read -r want tool path; do ok "file guard: $tool $path" "$want" "$(fguard "$tool" "$path")"; done <<'CASES'
+deny~Read~.env
+deny~Read~app/.ENV.production
+allow~Read~.env.example
+deny~Read~/Users/dev/.ssh/id_ed25519
+deny~Read~~/.aws/credentials
+deny~Read~config/secrets/db.yml
+deny~Read~certs/server.key
+deny~Read~infra/terraform.tfstate
+deny~Grep~/Users/dev/.ssh
+allow~Read~src/app.py
+deny~Edit~.gitleaks.toml
+deny~Write~.security-exceptions.tsv
+deny~Write~.claude/settings.json
+deny~Edit~/Users/dev/.claude/plugins/cache/x/hooks/hooks.json
+allow~Edit~src/app.py
+allow~Read~.claude/settings.json
+CASES
 
 echo; echo "$PASSED passed, $FAILED failed ($("$BASH_UNDER_TEST" --version | head -1))"
 [ "$FAILED" -eq 0 ]

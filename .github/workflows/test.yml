@@ -31,3 +31,14 @@ jobs:
         run: BASH_UNDER_TEST=/bin/bash /bin/bash tests/run-tests.sh
       - if: runner.os != 'macOS'
         run: bash tests/run-tests.sh
+  plugin:
+    # The plugin manifest, hooks, skills and marketplace entry, checked by Claude Code's own validator.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm install --global @anthropic-ai/claude-code@2.1.351
+      - run: claude plugin validate --strict plugins/secure-coding
+      - run: claude plugin validate --strict .

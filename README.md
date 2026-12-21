@@ -14,6 +14,7 @@ anything is committed.
 | **Scan when Claude finishes** (Stop hook) | Scans what Claude changed: secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit), and SAST on changed files (Bandit + Ruff, ESLint security rules). Findings send Claude back to fix them. |
 | **Commit gate** (PreToolUse hook) | Before any `git commit` by Claude, runs the full gate, including OWASP Dependency-Check and SpotBugs + FindSecBugs for Java. Findings, or a required tool that is missing, **block the commit**. |
 | **Command guard** | Blocks `curl \| sh`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. |
+| **File guard** (PreToolUse hook) | Claude cannot read `.env` files, private keys, Terraform state or cloud, SSH and registry credentials, and cannot edit the exceptions register, gitleaks config, Claude Code settings or installed plugins. It also blocks turning the plugin off from the shell. A plugin cannot ship deny rules, so this hook enforces them wherever the plugin is installed. |
 | **`/secure-coding:security-audit`** | Full audit of the repository: fixes what is safe to fix, documents the rest, and writes `SECURITY_AUDIT_REPORT.md`. |
 
 This is the **developer-side layer** of a secure SDLC. It catches issues earlier and more cheaply, but it does not
@@ -124,7 +125,7 @@ override teams' own settings.
 .claude-plugin/marketplace.json        marketplace "secure-coding-tools"
 plugins/secure-coding/
   .claude-plugin/plugin.json           plugin manifest
-  hooks/hooks.json                     SessionStart, PreToolUse (Bash) and Stop hooks
+  hooks/hooks.json                     SessionStart, PreToolUse (Bash and file tools) and Stop hooks
   bin/                                 security-audit.sh (the scanner) and the hook scripts
   skills/security-audit/SKILL.md       /secure-coding:security-audit
   standards/secure-coding-standards.md the standards loaded every session

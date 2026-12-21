@@ -1,5 +1,5 @@
 {
-  "description": "Secure-coding standards at session start, scan on Stop, command guard and git-commit gate",
+  "description": "Secure-coding standards at session start, scan on Stop, command guard, git-commit gate and file guard",
   "hooks": {
     "SessionStart": [
       {
@@ -22,6 +22,18 @@
             "command": "${CLAUDE_PLUGIN_ROOT}/bin/hook-pretooluse-bash.sh",
             "args": [],
             "timeout": 900,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Grep|Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/hook-file-guard.sh",
+            "args": [],
+            "timeout": 30,
             "onFailure": "block"
           }
         ]
