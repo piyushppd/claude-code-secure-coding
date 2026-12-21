@@ -16,6 +16,7 @@ anything is committed.
 | **Command guard** | Blocks `curl \| sh`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. |
 | **File guard** (PreToolUse hook) | Claude cannot read `.env` files, private keys, Terraform state or cloud, SSH and registry credentials, and cannot edit the exceptions register, gitleaks config, Claude Code settings or installed plugins. It also blocks turning the plugin off from the shell. A plugin cannot ship deny rules, so this hook enforces them wherever the plugin is installed. |
 | **`/secure-coding:security-audit`** | Full audit of the repository: fixes what is safe to fix, documents the rest, and writes `SECURITY_AUDIT_REPORT.md`. |
+| **AI triage** (optional) | Merges gitleaks, SonarQube, Semgrep or any SARIF output into one SARIF file, then has Claude mark each finding true positive, false positive or uncertain with a rationale. Measured against the OWASP Benchmark, not assumed: see [the eval](evals/semgrep-owasp-benchmark/README.md). |
 
 This is the **developer-side layer** of a secure SDLC. It catches issues earlier and more cheaply, but it does not
 replace pipeline scanning (for example SonarQube, Trivy), GitHub secret scanning and Dependabot, DAST, penetration
@@ -128,6 +129,37 @@ adds code-quality and pattern-based security rules on top of Bandit, ESLint and 
 detection. It also analyses only the main branch, so each run replaces the last result for the project; there is no
 branch or pull request analysis.
 
+## Optional: AI triage of findings
+
+Scanners report many findings that are not exploitable. The triage step reads each finding with its source code and
+says whether it is real, so people review the likely-real ones first.
+
+```bash
+T=plugins/secure-coding/triage   # in the installed plugin, ask Claude to run it from /secure-coding:security-audit
+python3 $T/sarif_normalize.py --audit-dir .security-audit -o .security-audit/findings.sarif
+uv run $T/ai_triage.py .security-audit/findings.sarif --backend claude-cli \
+  -o .security-audit/triaged.sarif --summary .security-audit/ai-triage.md
+```
+
+- **One format.** `sarif_normalize.py` reads gitleaks JSON, SonarQube issues and hotspots JSON, and any SARIF file
+  (Semgrep, gitleaks, CodeQL, ...), and writes one SARIF 2.1.0 log. Standard library only.
+- **Backends.** `claude-cli` uses your Claude Code sign-in through `claude -p` (no tools, hooks off, empty working
+  folder). `api` uses the Anthropic API (`ant auth login` or `ANTHROPIC_API_KEY`). Default model `claude-opus-5-5`.
+- **What leaves your Mac.** The rule, its message and numbered source lines around the finding (the whole file when it
+  is under 300 lines). Secret spans flagged by gitleaks are masked first, and secrets are never copied into the SARIF.
+  Do not run it on code your organisation does not allow to be sent to Claude.
+- **Advice, not a gate.** Each result gets `properties.aiTriage` (verdict, confidence, rationale, model). A false
+  positive at or above `--dismiss-min-confidence` (default `medium`) becomes a SARIF suppression with status
+  `underReview`: a person still accepts or rejects it. The commit gate and the audit's PASS/FAIL never read it, so a
+  prompt injection in the scanned code cannot unblock a commit. The prompt also treats code and comments as untrusted
+  data.
+- **Cost guard.** It refuses more than 200 findings unless you raise `--max-findings`, and caches verdicts
+  (`--cache FILE`) so reruns only pay for new findings.
+
+**How good is it?** [evals/semgrep-owasp-benchmark](evals/semgrep-owasp-benchmark/README.md) scores Semgrep alone
+and Semgrep + AI triage on the OWASP Benchmark for Java (2,740 labelled cases) with blinded code, and reports precision,
+triage recall and false positives removed with confidence intervals. Semgrep alone: 69.3% precision, 88.2% recall.
+
 ## Enforce it for a team (IT, optional)
 
 The plugin alone is opt-in: a developer can disable it. To make it mandatory on managed Macs, deploy
@@ -167,9 +199,11 @@ plugins/secure-coding/
   bin/                                 security-audit.sh (the scanner) and the hook scripts
   skills/security-audit/SKILL.md       /secure-coding:security-audit
   standards/secure-coding-standards.md the standards loaded every session
+  triage/                              sarif_normalize.py (any scanner to SARIF) and ai_triage.py (Claude triage)
+evals/semgrep-owasp-benchmark/         precision and recall of Semgrep and of AI triage on the OWASP Benchmark
 managed/managed-settings.json          optional MDM enforcement (macOS)
 templates/                             per-repository files and the Brewfile
-tests/                                 offline tests (CI on macOS and Linux) and the Dependency-Check end-to-end test
+tests/                                 offline tests (CI on macOS and Linux), triage unit tests and the Dependency-Check end-to-end test
 ```
 
 ## Design choices
@@ -198,12 +232,14 @@ tests/                                 offline tests (CI on macOS and Linux) and
 - **Plugin**: validated with `claude plugin validate` and loaded with Claude Code 2.1.351 (skill, hooks, and the
   standards injected inline at session start), 17 Dec 2026.
 - **CI**: `tests/run-tests.sh` (gate, hooks and standards size, offline) on macOS and Linux;
-  `dependency-check.yml` runs Dependency-Check end to end with the `NVD_API_KEY` secret.
+  `dependency-check.yml` runs Dependency-Check end to end with the `NVD_API_KEY` secret; `tests/test_triage.py` checks
+  the SARIF normaliser, secret masking, suppressions and eval scoring with the model stubbed.
 
 ## Roadmap
 
 - Windows support (Git Bash or PowerShell hooks).
 - Optional Semgrep taint analysis in the full audit (SonarQube Community has none).
+- AI triage evals for gitleaks and SonarQube, once labelled samples exist; triage that can read called functions.
 
 ## License
 
