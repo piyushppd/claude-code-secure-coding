@@ -88,6 +88,9 @@ takes a while; run `/secure-coding:security-audit` once before relying on the co
 **Findings Claude cannot fix safely** (no patched version, transitive dependency, major upgrade, false positive, an
 architecture decision, a secret that needs rotating) are documented in `SECURITY_AUDIT_REPORT.md` with the next action.
 
+**Sample keys.** In documentation and tests, describe a key's format instead of printing a realistic fake key. Once
+committed, it is flagged by every `--history` scan, even after it is removed. Tests that need one should build it at run time.
+
 **Exceptions.** A security reviewer can accept a dependency or Terraform advisory in `.security-exceptions.tsv`
 (advisory id, expiry date, ticket, reason). Every advisory in a finding must be listed, and an entry stops working on
 its expiry date. Secrets use `.gitleaks.toml` / `.gitleaksignore`; SAST uses inline suppressions with a
