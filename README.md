@@ -73,7 +73,7 @@ Copy what applies from `templates/` and commit it:
 | `gitleaks.toml` | `.gitleaks.toml` | Extends the default rules; allowlist only reviewed false positives. |
 | `security-exceptions.tsv` | `.security-exceptions.tsv` | Accepted-risk register (see below). |
 | `env.example` | `.env.example` | Names of required environment variables, never values. |
-| `pre-commit-config.yaml` | `.pre-commit-config.yaml` | gitleaks on commits made by people, not only by Claude. |
+| `pre-commit-config.yaml` | `.pre-commit-config.yaml` | gitleaks, Semgrep (OWASP Top 10) and Bandit on commits made by people, not only by Claude. Delete the Bandit block in non-Python repositories. |
 
 Also commit your lockfiles, and add CODEOWNERS entries for `.security-exceptions.tsv`, `.gitleaks.toml`,
 `.gitleaksignore` and `.claude/settings.json` so a security reviewer approves changes to them.
