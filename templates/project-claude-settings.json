@@ -49,8 +49,8 @@
   "extraKnownMarketplaces": {
     "secure-coding-tools": {
       "source": {
-        "source": "github",
-        "repo": "piyushppd/claude-code-secure-coding"
+        "source": "git",
+        "url": "https://github.com/piyushppd/claude-code-secure-coding.git"
       }
     }
   },
