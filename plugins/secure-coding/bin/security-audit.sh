@@ -55,6 +55,9 @@ cd "$ROOT" || exit 2
 OUT="$ROOT/.security-audit"
 mkdir -p "$OUT" && printf '*\n' > "$OUT/.gitignore"
 rm -f "$OUT"/*.json "$OUT"/*.log "$OUT"/*.txt 2>/dev/null
+# Trivy reads trivy.yaml and .trivyignore from the repository, which could lower severities or hide findings.
+# Accepted risks go in .security-exceptions.tsv instead, so Trivy gets empty files here.
+: > "$OUT/trivy.yaml"; : > "$OUT/trivyignore"
 
 if [ "$IS_GIT" -eq 0 ] && [ "$SCOPE" != "full" ]; then
   # Without git there is no notion of "changed"; fall back to a full scan.
@@ -607,7 +610,7 @@ if [ -n "$OTHER_LOCKS" ] && other_in_scope; then
     unavailable SCA "trivy fs" "dependency lockfile found (for example $first_lock) but trivy is not on PATH. Install it: brew install trivy."
   else
     rep=".security-audit/trivy-fs.json"
-    sca_cmd=(trivy fs --skip-version-check --disable-telemetry --scanners vuln --severity MEDIUM,HIGH,CRITICAL
+    sca_cmd=(trivy fs --config .security-audit/trivy.yaml --ignorefile .security-audit/trivyignore --skip-version-check --disable-telemetry --scanners vuln --severity MEDIUM,HIGH,CRITICAL
       --skip-dirs '**/node_modules,**/.venv,**/.terraform,.security-audit' --format json --output "$rep" .)
     cmd="${sca_cmd[*]}"
     "${sca_cmd[@]}" >"$OUT/trivy-fs.log" 2>&1; rc=$?
@@ -651,7 +654,7 @@ if [ -n "$IAC_FILES" ] && iac_in_scope; then
     unavailable IAC trivy "IaC files found (for example $first_iac) but trivy is not on PATH. Install it: brew install trivy."
   else
     rep=".security-audit/trivy-config.json"
-    iac_cmd=(trivy config --skip-version-check --disable-telemetry --severity MEDIUM,HIGH,CRITICAL --exit-code 1
+    iac_cmd=(trivy config --config .security-audit/trivy.yaml --ignorefile .security-audit/trivyignore --skip-version-check --disable-telemetry --severity MEDIUM,HIGH,CRITICAL --exit-code 1
       --skip-dirs '**/node_modules,**/.venv,**/.terraform,.security-audit' --format json --output "$rep" .)
     cmd="${iac_cmd[*]}"
     "${iac_cmd[@]}" >"$OUT/trivy-config.log" 2>&1; rc=$?

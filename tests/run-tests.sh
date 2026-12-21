@@ -128,6 +128,7 @@ SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "iac: Dockerfile without trivy is
 has "iac: summary row" '\| IaC \| UNAVAILABLE \|' "$REP"; has "iac: install hint" 'brew install trivy' "$REP"
 tv config "$TV_CLEAN" 0; audit full; ok "iac: clean passes" 0 "$RC"; has "iac: pass row" '\| IaC \| PASS \|' "$REP"
 has "iac: no telemetry or version check" 'disable-telemetry' "$TV_DIR/argv"
+has "iac: repo trivy.yaml and .trivyignore are not used" '--config .security-audit/trivy.yaml --ignorefile .security-audit/trivyignore' "$TV_DIR/argv"
 tv config "$TV_BAD" 1; audit full; ok "iac: misconfigurations fail" 1 "$RC"
 has "iac: Dockerfile finding" '\| High \| trivy \| Dockerfile \| - \| DS-0002' "$REP"; has "iac: Kubernetes finding" '\| Medium \| trivy \| k8s/web.yaml \| 9 \| KSV-0012' "$REP"
 printf 'DS-0002\t2999-01-01\tPVR-2\tok\nKSV-0012\t2999-01-01\tPVR-2\tok\n' > .security-exceptions.tsv
