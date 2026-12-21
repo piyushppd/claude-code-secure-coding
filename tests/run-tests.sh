@@ -112,6 +112,30 @@ ok "gradle findings fail" 1 "$RC"; has "gradle: CVE listed" 'CVE-2021-44228' "$R
 java_stub gradle build/reports/dependency-check "" 1 "Task not found" 1; audit full; ok "gradle: missing plugin is BLOCKED" 2 "$RC"
 java_stub gradle build/reports/dependency-check "$DC_CLEAN" 0 "" 0; audit full; ok "gradle: clean passes" 0 "$RC"
 
+echo "# sonarqube (optional, full scope only)"
+# curl stub: answers the SonarQube Web API from files; records its argv to prove the token is never there.
+stub curl '
+echo "$@" >> "$SQ_ARGV"; url=""; for a in "$@"; do url="$a"; done; case "$*" in *"--config -"*) cat >/dev/null ;; esac
+case "$url" in
+  */api/system/status) [ -f "$SQ_DIR/up" ] && echo "{\"status\":\"UP\"}" || exit 7 ;;
+  */api/qualitygates/project_status*) echo "{\"projectStatus\":{\"status\":\"$(cat "$SQ_DIR/gate")\"}}" ;;
+  */api/issues/search*) echo "{\"issues\":[{\"severity\":\"CRITICAL\",\"component\":\"k:src/db.py\",\"line\":12,\"rule\":\"pythonsecurity:S3649\",\"message\":\"SQL injection\"}]}" ;;
+  */api/hotspots/search*) echo "{\"hotspots\":[]}" ;;
+esac'
+stub sonar-scanner 'echo "$@" >> "$SQ_ARGV"; exit 0'
+export SQ_DIR="$T/sq" SQ_ARGV="$T/sq/argv"; mkdir -p "$SQ_DIR"; : > "$SQ_ARGV"
+new_repo sonar
+unset SONAR_TOKEN; audit full; ok "sonar: no server is skipped, not blocked" 0 "$RC"; has "sonar: skip noted" 'SonarQube skipped.*no SonarQube server' "$REP"
+touch "$SQ_DIR/up"; audit full; ok "sonar: no token is skipped" 0 "$RC"; has "sonar: token note" 'SONAR_TOKEN is not set' "$REP"
+export SONAR_TOKEN=sq-test-token-123
+echo OK > "$SQ_DIR/gate"; audit full; ok "sonar: gate OK passes" 0 "$RC"
+has "sonar: summary row" '\| SonarQube \| PASS \|' "$REP"; has "sonar: issue listed" '\| High \| sonarqube \| src/db.py \| 12 \| pythonsecurity:S3649' "$REP"
+echo ERROR > "$SQ_DIR/gate"; audit full; ok "sonar: failed gate is FAIL" 1 "$RC"; has "sonar: gate finding" 'Quality gate ERROR' "$REP"
+audit changed; ok "sonar: never runs in the gate scopes" 0 "$RC"
+ok "sonar: token never in argv" 0 "$(grep -c sq-test-token-123 "$SQ_ARGV")"
+mkdir -p src; touch src/App.java; echo OK > "$SQ_DIR/gate"; audit full; has "sonar: Java needs compiled classes" 'no compiled classes' "$REP"
+rm -f "$STUB/curl" "$STUB/sonar-scanner"; unset SONAR_TOKEN
+
 echo "# command guard"
 new_repo guard
 hook() { # hook COMMAND [CWD] -> allow | deny
