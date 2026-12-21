@@ -179,7 +179,8 @@ ok "macOS: command guard runs" deny "$(phook pretooluse-bash '{"tool_input":{"co
 ok "macOS: session context added" "true" "$(phook session-start '{}' | jq -r '.hookSpecificOutput.additionalContext | test("secure-coding-standards")')"
 ok "macOS: session context under 10,000 chars" "true" "$(phook session-start '{}' | jq -r '.hookSpecificOutput.additionalContext | length < 10000')"
 fguard() { # fguard TOOL PATH -> allow | deny
-  local out; out="$(jq -n --arg t "$1" --arg f "$2" '{tool_name:$t,tool_input:{file_path:$f}}' | HOME=/Users/dev phook pretooluse-file "$(cat)")"
+  # No MSYS path conversion: Git Bash would rewrite /Users/... before jq.exe sees it.
+  local out; out="$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' jq -n --arg t "$1" --arg f "$2" '{tool_name:$t,tool_input:{file_path:$f}}' | HOME=/Users/dev phook pretooluse-file "$(cat)")"
   [ -s "$T/err" ] && { cat "$T/err"; return; }
   if [ -n "$out" ]; then printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision'; else echo allow; fi
 }
