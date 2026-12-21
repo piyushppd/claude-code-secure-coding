@@ -51,7 +51,7 @@ check "(cdk${S}+deploy|sam${S}+deploy|aws${S}+cloudformation${S}+(deploy|create-
   "deployments go through the pipeline with approval gates."
 check "(npm|pnpm|yarn)${S}+publish|twine${S}+upload|mvn${S}${NS}${S}deploy(${S}|\$)" \
   "publishing packages is a release step for humans."
-check "(gitleaks|bandit|pip-audit|semgrep|npm${S}+audit)${NS}(--exit-code[[:space:]=]+0|--no-fail|--exit-zero|\|\|${S}*true)" \
+check "(gitleaks|bandit|pip-audit|semgrep|trivy|npm${S}+audit)${NS}(--exit-code[[:space:]=]+0|--no-fail|--exit-zero|\|\|${S}*true)" \
   "security scanners must not be run in a mode that hides failures."
 check "claude${S}+plugins?${S}+(disable|uninstall|remove|rm)(${S}|\$)" \
   "turning off the security plugin is a decision for a human, not the coding agent."

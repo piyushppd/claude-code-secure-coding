@@ -112,6 +112,37 @@ ok "gradle findings fail" 1 "$RC"; has "gradle: CVE listed" 'CVE-2021-44228' "$R
 java_stub gradle build/reports/dependency-check "" 1 "Task not found" 1; audit full; ok "gradle: missing plugin is BLOCKED" 2 "$RC"
 java_stub gradle build/reports/dependency-check "$DC_CLEAN" 0 "" 0; audit full; ok "gradle: clean passes" 0 "$RC"
 
+echo "# iac (trivy config)"
+# trivy stub: copies $TV_DIR/<config|fs>.json to --output (if present) and exits with $TV_DIR/<mode>.rc; records argv.
+stub trivy '
+echo "$@" >> "$TV_DIR/argv"; mode="$1"; out=""; args=("$@")
+for ((i=0;i<${#args[@]};i++)); do [ "${args[$i]}" = --output ] && out="${args[$((i+1))]}"; done
+[ -f "$TV_DIR/$mode.json" ] && cp "$TV_DIR/$mode.json" "$out"
+exit "$(cat "$TV_DIR/$mode.rc" 2>/dev/null || echo 0)"'
+export TV_DIR="$T/tv"; mkdir -p "$TV_DIR"; : > "$TV_DIR/argv"
+TV_CLEAN='{"Results":[{"Target":"Dockerfile","Class":"config","Type":"dockerfile"}]}'
+TV_BAD='{"Results":[{"Target":"Dockerfile","Class":"config","Type":"dockerfile","Misconfigurations":[{"ID":"DS-0002","Title":"Image user should not be root","Severity":"HIGH","CauseMetadata":{}}]},{"Target":"k8s/web.yaml","Class":"config","Type":"kubernetes","Misconfigurations":[{"ID":"KSV-0012","Title":"Runs as root user","Severity":"MEDIUM","CauseMetadata":{"StartLine":9}}]}]}'
+tv() { echo "$2" > "$TV_DIR/$1.json"; echo "$3" > "$TV_DIR/$1.rc"; } # tv MODE JSON RC
+new_repo iac; printf 'FROM ubuntu:24.04\n' > Dockerfile; git add -A; git commit -qm docker
+SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "iac: Dockerfile without trivy is BLOCKED" 2 "$RC"
+has "iac: summary row" '\| IaC \| UNAVAILABLE \|' "$REP"; has "iac: install hint" 'brew install trivy' "$REP"
+tv config "$TV_CLEAN" 0; audit full; ok "iac: clean passes" 0 "$RC"; has "iac: pass row" '\| IaC \| PASS \|' "$REP"
+has "iac: no telemetry or version check" 'disable-telemetry' "$TV_DIR/argv"
+tv config "$TV_BAD" 1; audit full; ok "iac: misconfigurations fail" 1 "$RC"
+has "iac: Dockerfile finding" '\| High \| trivy \| Dockerfile \| - \| DS-0002' "$REP"; has "iac: Kubernetes finding" '\| Medium \| trivy \| k8s/web.yaml \| 9 \| KSV-0012' "$REP"
+printf 'DS-0002\t2999-01-01\tPVR-2\tok\nKSV-0012\t2999-01-01\tPVR-2\tok\n' > .security-exceptions.tsv
+audit full; ok "iac: accepted risks pass" 0 "$RC"; has "iac: accepted row" 'Accepted \| trivy' "$REP"; rm .security-exceptions.tsv
+rm -f "$TV_DIR/config.json"; echo 1 > "$TV_DIR/config.rc"; audit full; ok "iac: trivy error is BLOCKED" 2 "$RC"
+echo x >> README.md; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "iac: not run when no IaC file changed" 0 "$RC"
+echo '# x' >> Dockerfile; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "iac: runs when a Dockerfile changed" 2 "$RC"
+new_repo iac-yaml; mkdir -p .github/workflows k8s; printf 'on: push\njobs: {}\n' > .github/workflows/ci.yml
+SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "iac: plain YAML is not IaC" 0 "$RC"
+printf 'apiVersion: v1\nkind: Pod\nmetadata: {name: x}\n' > k8s/pod.yaml
+SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "iac: Kubernetes manifest detected" 2 "$RC"
+rm k8s/pod.yaml; printf '{"AWSTemplateFormatVersion":"2010-09-09","Resources":{}}\n' > stack.json
+SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "iac: CloudFormation detected" 2 "$RC"
+rm stack.json; touch main.tf; SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "iac: Terraform detected" 2 "$RC"
+
 echo "# sonarqube (optional, full scope only)"
 # curl stub: answers the SonarQube Web API from files; records its argv to prove the token is never there.
 stub curl '
@@ -153,6 +184,7 @@ deny~kubectl apply -f x.yaml
 deny~npm publish
 deny~yarn npm publish
 deny~gitleaks dir . || true
+deny~trivy config --exit-code 0 .
 deny~echo x > .gitleaks.toml
 deny~claude plugin disable secure-coding@secure-coding-tools
 deny~claude plugin uninstall secure-coding

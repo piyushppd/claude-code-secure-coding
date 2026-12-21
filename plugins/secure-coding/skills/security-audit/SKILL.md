@@ -1,6 +1,6 @@
 ---
 name: security-audit
-description: Runs the full developer-side security audit (gitleaks secret scan, dependency audit, SAST, Terraform checks), fixes what is safe to fix, and writes SECURITY_AUDIT_REPORT.md. Use before opening a pull request, after adding or upgrading dependencies, or when the user asks for a security scan, audit or report.
+description: Runs the full developer-side security audit (gitleaks secret scan, dependency audit, SAST, IaC checks), fixes what is safe to fix, and writes SECURITY_AUDIT_REPORT.md. Use before opening a pull request, after adding or upgrading dependencies, or when the user asks for a security scan, audit or report.
 argument-hint: "[--history]"
 allowed-tools: Read Grep Glob
 ---
@@ -20,7 +20,7 @@ Pass `--history` (as the argument) to also scan the full git history for secrets
 whenever a secret is suspected to have been committed.
 
 The script never installs anything. It detects Python, Node.js and Java (Maven and Gradle) projects, including each
-sub-project of a monorepo, and writes:
+sub-project of a monorepo, and IaC (Terraform, Dockerfiles, Kubernetes/Helm, CloudFormation, checked with Trivy), and writes:
 - `SECURITY_AUDIT_REPORT.md` (Summary, Tools Run, Findings, Final Status);
 - raw tool output in `.security-audit/` (git-ignored) for details.
 

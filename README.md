@@ -11,7 +11,7 @@ anything is committed.
 | Component | What it does |
 |---|---|
 | **Secure coding standards** | Loaded into every session: OWASP Top 10 / CWE Top 25 practices, input validation, injection prevention, auth and session rules, crypto defaults, secrets handling, logging, AI/LLM and Terraform patterns, and a fix-or-document policy for findings. |
-| **Scan when Claude finishes** (Stop hook) | Scans what Claude changed: secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit), and SAST on changed files (Bandit + Ruff, ESLint security rules). Findings send Claude back to fix them. |
+| **Scan when Claude finishes** (Stop hook) | Scans what Claude changed: secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit), SAST on changed files (Bandit + Ruff, ESLint security rules), and IaC misconfiguration if a Terraform, Dockerfile, Kubernetes/Helm or CloudFormation file changed (Trivy). Findings send Claude back to fix them. |
 | **Commit gate** (PreToolUse hook) | Before any `git commit` by Claude, runs the full gate, including OWASP Dependency-Check and SpotBugs + FindSecBugs for Java. Findings, or a required tool that is missing, **block the commit**. |
 | **Command guard** | Blocks `curl \| sh`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. |
 | **File guard** (PreToolUse hook) | Claude cannot read `.env` files, private keys, Terraform state or cloud, SSH and registry credentials, and cannot edit the exceptions register, gitleaks config, Claude Code settings or installed plugins. It also blocks turning the plugin off from the shell. A plugin cannot ship deny rules, so this hook enforces them wherever the plugin is installed. |
@@ -30,11 +30,13 @@ The plugin never installs anything itself. Install the tools once with [Homebrew
 ```bash
 git clone https://github.com/piyushppd/claude-code-secure-coding.git
 cd claude-code-secure-coding
-brew bundle --file=templates/Brewfile        # jq, gitleaks, uv, node, Java tools, optional trivy
+brew bundle --file=templates/Brewfile        # jq, gitleaks, uv, node, trivy, Java tools
 uv tool install pip-audit && uv tool install bandit && uv tool install ruff
 ```
 
 Only Java projects need `openjdk@21`, `maven` and `gradle`; remove those lines from the Brewfile if you don't use Java.
+`trivy` is required in any repository with Terraform, Dockerfiles, Kubernetes or Helm manifests, or CloudFormation:
+if those files are present and Trivy is missing, the gate reports **BLOCKED**.
 
 ### 2. Install the plugin
 
@@ -92,7 +94,7 @@ architecture decision, a secret that needs rotating) are documented in `SECURITY
 **Sample keys.** In documentation and tests, describe a key's format instead of printing a realistic fake key. Once
 committed, it is flagged by every `--history` scan, even after it is removed. Tests that need one should build it at run time.
 
-**Exceptions.** A security reviewer can accept a dependency or Terraform advisory in `.security-exceptions.tsv`
+**Exceptions.** A security reviewer can accept a dependency or IaC advisory (for example `CVE-…`, `GHSA-…`, `DS-0002`, `KSV-0012`) in `.security-exceptions.tsv`
 (advisory id, expiry date, ticket, reason). Every advisory in a finding must be listed, and an entry stops working on
 its expiry date. Secrets use `.gitleaks.toml` / `.gitleaksignore`; SAST uses inline suppressions with a
 `[SECURITY-TRADEOFF]` note. Claude cannot edit these files.
@@ -154,6 +156,7 @@ override teams' own settings.
 | Gate says **BLOCKED: … unavailable** | Install the named tool (step 1). Claude Code launched from the Dock may not see your shell PATH; the hooks also look in `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`. |
 | ESLint reported as unavailable | Add `eslint` and `eslint-plugin-security` as devDependencies and the `eslint.config.mjs` template. |
 | Dependency-Check error | Set `NVD_API_KEY`, and let the first database download finish. |
+| `trivy config error` | Trivy downloads its checks bundle (and, for dependencies, its vulnerability database) from `mirror.gcr.io` or `ghcr.io` on first use. Allow those hosts, or point Trivy at an internal mirror (`--checks-bundle-repository`, `--db-repository`). |
 | Too many `security/detect-object-injection` findings | Review them; suppress confirmed false positives inline with a `[SECURITY-TRADEOFF]` note. |
 | Commit blocked by an old, unrelated issue | The gate scans all uncommitted changes. Fix it, or commit the unrelated change separately. |
 

@@ -3,7 +3,9 @@
 # security-audit.sh - developer-side security gate for Claude Code
 #
 # Runs secret scanning (gitleaks), dependency audit (SCA) and SAST for every
-# ecosystem detected in the repository, then writes a concise markdown report.
+# ecosystem detected in the repository, and Trivy IaC checks when Terraform,
+# Dockerfiles, Kubernetes/Helm or CloudFormation are present, then writes a
+# concise markdown report.
 #
 #   --scope full     whole repository (default; used by the /security-audit skill)
 #   --scope changed  uncommitted changes only (used by the Stop hook)
@@ -34,7 +36,7 @@ while [ $# -gt 0 ]; do
     --fast)    FAST=1; shift ;;
     --history) HISTORY=1; shift ;;
     --report)  REPORT="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 64 ;;
   esac
 done
@@ -136,7 +138,12 @@ unavailable() { # unavailable CATEGORY TOOL REASON
   NOTES+="- **$2 unavailable**: $3"$'\n'
   mark "$1" UNAVAILABLE
 }
-have() { command -v "$1" >/dev/null 2>&1; }
+# SECURITY_AUDIT_HIDE_TOOLS (space-separated, used by the tests) makes a tool look absent. That can only
+# block a required step or skip an optional one, never make a check pass.
+have() {
+  case " ${SECURITY_AUDIT_HIDE_TOOLS:-} " in *" $1 "*) return 1 ;; esac
+  command -v "$1" >/dev/null 2>&1
+}
 
 # Python tools: prefer the project .venv through uv, else a tool on PATH
 # (for example installed with `uv tool install`). Never installs.
@@ -186,7 +193,15 @@ if [ -n "$SPACED" ]; then # cannot be scanned reliably: fail closed, never skip 
   PY_DIRS=$(no_spaces "$PY_DIRS"); NODE_DIRS=$(no_spaces "$NODE_DIRS")
   MVN_DIRS=$(no_spaces "$MVN_DIRS"); GRADLE_DIRS=$(no_spaces "$GRADLE_DIRS")
 fi
-HAS_TF=$(find . -maxdepth 5 \( $PRUNE \) -prune -o -type f -name '*.tf' -print -quit 2>/dev/null)
+# IaC that Trivy checks: Terraform, Dockerfiles, Kubernetes manifests and Helm charts, CloudFormation.
+# YAML/JSON files count only when they look like a Kubernetes or CloudFormation document.
+IAC_FILES=$( {
+  find . -maxdepth 6 \( $PRUNE \) -prune -o -type f \( -name '*.tf' -o -name 'Dockerfile' -o -name 'Dockerfile.*' \
+    -o -name '*.Dockerfile' -o -name '*.dockerfile' -o -name 'Containerfile' -o -name 'Containerfile.*' -o -name 'Chart.yaml' \) -print
+  find . -maxdepth 6 \( $PRUNE \) -prune -o -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' -o -name '*.template' \) \
+    ! -name 'package*.json' ! -name 'composer.json' ! -name 'tsconfig*.json' -print0 \
+    | xargs -0 grep -lE '(^|[{,])[[:space:]]*"?(apiVersion|AWSTemplateFormatVersion)"?[[:space:]]*:|"?Type"?[[:space:]]*:[[:space:]]*"?AWS::' 2>/dev/null
+} 2>/dev/null | sed 's#^\./##' | sort -u )
 
 # =============================================================================
 # 1. Secret scan - gitleaks (all languages, mandatory)
@@ -572,19 +587,39 @@ for d in $GRADLE_DIRS; do
 done
 
 # =============================================================================
-# 5. Optional: Terraform / IaC misconfiguration with Trivy (if installed)
+# 5. IaC misconfiguration - Trivy (required when IaC files are present)
 # =============================================================================
-if [ -n "$HAS_TF" ] && have trivy && { [ "$SCOPE" = "full" ] || changed_match '\.tf$|\.tfvars$' >/dev/null; }; then
-  IAC="PASS"; rep=".security-audit/trivy-config.json"
-  cmd="trivy config --severity MEDIUM,HIGH,CRITICAL --exit-code 1 --format json --output $rep ."
-  $cmd >"$OUT/trivy.log" 2>&1; rc=$?
-  if [ $rc -eq 0 ]; then add_tool "trivy config" "$cmd" PASS
-  elif [ -s "$rep" ]; then
-    add_tool "trivy config" "$cmd" FINDINGS; CUR_CAT=IAC
-    while IFS=$'\t' read -r sev f l id title; do
-      add_finding "$(cap "$sev")" trivy "$f" "$l" "$id: $title" "Fix the Terraform resource or document an accepted risk"
-    done < <(jq -r '.Results[]? | .Target as $t | .Misconfigurations[]? | [(.Severity|ascii_downcase), $t, ((.CauseMetadata.StartLine // 0)|tostring), .ID, .Title] | @tsv' "$rep")
-  else add_tool "trivy config" "$cmd" "ERROR (rc=$rc)"; fi
+iac_in_scope() { # full scope, or a changed file is IaC (or Terraform variables / Helm values)
+  [ "$SCOPE" = "full" ] && return 0
+  grep -qxF -f "$CHANGED" <<< "$IAC_FILES" 2>/dev/null && return 0
+  changed_match '\.tfvars$|(^|/)values[^/]*\.ya?ml$' >/dev/null
+}
+if [ -n "$IAC_FILES" ] && iac_in_scope; then
+  IAC="PASS"; CUR_CAT=IAC
+  first_iac=$(printf '%s\n' "$IAC_FILES" | head -1)
+  if ! have trivy; then
+    unavailable IAC trivy "IaC files found (for example $first_iac) but trivy is not on PATH. Install it: brew install trivy."
+  else
+    rep=".security-audit/trivy-config.json"
+    iac_cmd=(trivy config --skip-version-check --disable-telemetry --severity MEDIUM,HIGH,CRITICAL --exit-code 1
+      --skip-dirs '**/node_modules,**/.venv,**/.terraform,.security-audit' --format json --output "$rep" .)
+    cmd="${iac_cmd[*]}"
+    "${iac_cmd[@]}" >"$OUT/trivy-config.log" 2>&1; rc=$?
+    n=$(jq '[.Results[]?.Misconfigurations[]?] | length' "$rep" 2>/dev/null)
+    if [ -n "$n" ] && [ "$n" -gt 0 ]; then
+      add_tool "trivy config" "$cmd" FINDINGS
+      while IFS=$'\t' read -r sev f l id title; do
+        add_finding "$(cap "$sev")" trivy "$f" "$l" "$id: $title" "Fix the resource, or document an accepted risk"
+      done < <(jq -r '.Results[]? | .Target as $t | .Misconfigurations[]? | [(.Severity|ascii_downcase), $t,
+                ((.CauseMetadata.StartLine // "-")|tostring), (.ID // .AVDID), .Title] | @tsv' "$rep")
+    elif [ $rc -eq 0 ] && [ -n "$n" ]; then
+      add_tool "trivy config" "$cmd" PASS
+    else # no report, or a non-zero exit without findings: the check did not run
+      add_tool "trivy config" "$cmd" "ERROR (rc=$rc)"; mark IAC UNAVAILABLE
+      NOTES+="- **trivy config error** (often: the checks bundle could not be downloaded): see .security-audit/trivy-config.log"$'\n'
+    fi
+  fi
+  CUR_CAT=""
 fi
 
 # =============================================================================
@@ -676,7 +711,7 @@ done
   echo "| Dependency Audit | $SCA |"
   echo "| Secret Scan | $SECRETS |"
   echo "| SAST | $SAST |"
-  [ -n "$IAC" ] && echo "| IaC (Terraform) | $IAC |"
+  [ -n "$IAC" ] && echo "| IaC | $IAC |"
   [ -n "$SONAR" ] && echo "| SonarQube | $SONAR |"
   echo "| Overall | $OVERALL |"
   echo
