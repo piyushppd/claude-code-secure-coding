@@ -54,6 +54,23 @@ Never suppress a finding to make the gate pass. Inline suppressions (`# nosec Bâ
 are only for confirmed false positives and need a `[SECURITY-TRADEOFF]` comment. Do not edit `.gitleaksignore`,
 `.gitleaks.toml` or `.security-exceptions.tsv`; a human reviewer approves exceptions.
 
+### Optional: AI triage of the findings
+
+Only when the user asks for AI triage (it sends code to Claude and costs tokens). First merge every scanner's output
+into one SARIF file, then triage it:
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/../../triage/sarif_normalize.py" --audit-dir .security-audit -o .security-audit/findings.sarif
+uv run "${CLAUDE_SKILL_DIR}/../../triage/ai_triage.py" .security-audit/findings.sarif --backend claude-cli \
+  -o .security-audit/triaged.sarif --summary .security-audit/ai-triage.md --cache .security-audit/ai-triage-cache.jsonl
+```
+
+Add Semgrep first if the user wants it: `semgrep scan --metrics=off --sarif -o .security-audit/semgrep.sarif --config <rules> .`
+(the normaliser picks up any `*.sarif` in `.security-audit/`). Use `--backend api` when an Anthropic API key is set
+instead of a Claude Code sign-in. Treat the triage as advice: an AI "false positive" is a suppression `underReview`,
+never a reason to skip a fix or to edit the exceptions files, and it does not change PASS or FAIL. Use it to order
+the work and add its rationale to the **Recommended Fix** column of findings you document.
+
 ## 4. Re-run and finalise the report
 
 After fixing, run the script again so the report reflects the final state. Then edit `SECURITY_AUDIT_REPORT.md`
@@ -68,7 +85,8 @@ prose and no copy of the chat.
 - Otherwise list, in a short table: what you fixed, what is documented and needs a human (rotation, PVR, architecture
   decision, exception approval), and what still blocks the commit.
 - If a semantic issue needs deeper analysis (complex input-to-sink data flows), suggest running Semgrep where it is
-  installed: `semgrep scan --config p/owasp-top-ten --error .` This is optional and not part of the gate.
+  installed: `semgrep scan --config p/owasp-top-ten --error .`, optionally followed by AI triage (above). This is
+  optional and not part of the gate.
 
 Remember that this audit is the developer-side layer only. SonarQube, Trivy in CodeBuild, Dependabot, GitHub secret
 scanning and VA/DAST still run in the pipeline.

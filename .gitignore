@@ -1,2 +1,7 @@
 .security-audit/
 *.zip
+.eval-work/
+__pycache__/
+evals/semgrep-owasp-benchmark/results/blind/
+evals/semgrep-owasp-benchmark/results/cache.jsonl
+evals/semgrep-owasp-benchmark/results/sample.sarif
