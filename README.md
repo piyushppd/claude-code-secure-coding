@@ -50,7 +50,7 @@ Or in two steps: `/plugin marketplace add piyushppd/claude-code-secure-coding`, 
 
 - `/plugin` lists **secure-coding** as enabled, and `/hooks` shows the SessionStart, PreToolUse and Stop hooks.
 - Ask Claude: *"What secure coding rules are you following?"* It should describe the standards.
-- In a test repository, ask Claude to add `AWS_KEY = "AKIAIOSFODNN7EXAMPLQ"` to a file and commit it. The commit must be blocked.
+- In a test repository, ask Claude to add a made-up AWS access key to a file (`AKIA` followed by 16 random characters from A–Z and 2–7) and commit it. The commit must be blocked.
 - Run `/secure-coding:security-audit` and open `SECURITY_AUDIT_REPORT.md`.
 
 If a required tool is missing, Claude says so at the start of the session and the gate reports **BLOCKED**.
