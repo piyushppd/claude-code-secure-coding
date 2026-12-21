@@ -38,14 +38,15 @@ Only Java projects need `openjdk@21`, `maven` and `gradle`; remove those lines f
 
 ### 2. Install the plugin
 
-In Claude Code:
+In Terminal:
 
-```
-/plugin install secure-coding --marketplace piyushppd/claude-code-secure-coding
+```bash
+claude plugin marketplace add https://github.com/piyushppd/claude-code-secure-coding.git
+claude plugin install secure-coding@secure-coding-tools
 ```
 
-Or in two steps: `/plugin marketplace add piyushppd/claude-code-secure-coding`, then
-`/plugin install secure-coding@secure-coding-tools`. Restart Claude Code (or run `/reload-plugins`).
+Use the full HTTPS URL. The short `owner/repo` form can fall back to SSH, which fails on a Mac that has never connected to
+GitHub over SSH. Then restart Claude Code (or run `/reload-plugins`).
 
 ### 3. Check it works
 
@@ -137,13 +138,16 @@ override teams' own settings.
 
 ## Update or remove
 
-- Update: `/plugin marketplace update secure-coding-tools`, then restart Claude Code.
+- Update: `claude plugin marketplace update secure-coding-tools`, then
+  `claude plugin update secure-coding@secure-coding-tools`, and restart Claude Code. The update uses the URL the marketplace
+  was added with, so if you added it with the short form, remove and re-add it with the HTTPS URL (see Troubleshooting).
 - Disable or remove: `/plugin`, then choose **secure-coding** and disable or uninstall it.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
+| Adding or updating the marketplace fails with an SSH error such as `Host key verification failed` | Run `claude plugin marketplace remove secure-coding-tools` if it is already listed, then add it again with the full HTTPS URL (step 2) and install the plugin. |
 | Gate says **BLOCKED: … unavailable** | Install the named tool (step 1). Claude Code launched from the Dock may not see your shell PATH; the hooks also look in `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`. |
 | ESLint reported as unavailable | Add `eslint` and `eslint-plugin-security` as devDependencies and the `eslint.config.mjs` template. |
 | Dependency-Check error | Set `NVD_API_KEY`, and let the first database download finish. |
