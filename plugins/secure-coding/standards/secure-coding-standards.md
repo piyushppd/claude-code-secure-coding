@@ -32,6 +32,9 @@ sessions, crypto migration, CORS, rate limits); a removed secret still needs rot
 variable *name* (never the value) to `.env.example`. A secret that reached git history is compromised: record the
 rotation action in `SECURITY_AUDIT_REPORT.md`; removing it from code is not enough.
 
+**Sample keys.** In docs and tests, describe a key's format; never print a realistic fake key. It trips secret scans of the
+whole git history even after removal. Tests that need one build it at run time.
+
 New dependencies: prefer well-maintained packages, say why, pin via the lockfile, and state known CVEs or insecure defaults with mitigations.
 
 ## 3. Secure code generation
