@@ -8,6 +8,7 @@ brew "node"        # npm audit is built in; ESLint + eslint-plugin-security are 
 brew "openjdk@21"  # Java projects only
 brew "maven"       # Java projects only
 brew "gradle"      # Java projects only (if the project has no ./gradlew)
-brew "trivy"       # optional: Terraform / IaC checks
+brew "trivy"       # required if a repo has IaC (Terraform, Dockerfile, Kubernetes/Helm, CloudFormation) or Go, Rust, .NET, Ruby, PHP… lockfiles
+brew "semgrep"     # optional: multi-language SAST in the full audit (see README)
 brew "sonar-scanner"  # optional: SonarQube analysis in the full audit (needs a SonarQube server)
-brew "pre-commit"  # optional: gitleaks on commits made by people
+brew "pre-commit"  # optional: gitleaks, Semgrep and Bandit on commits made by people

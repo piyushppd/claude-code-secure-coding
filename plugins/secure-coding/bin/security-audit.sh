@@ -3,7 +3,9 @@
 # security-audit.sh - developer-side security gate for Claude Code
 #
 # Runs secret scanning (gitleaks), dependency audit (SCA) and SAST for every
-# ecosystem detected in the repository, then writes a concise markdown report.
+# ecosystem detected in the repository, and Trivy IaC checks when Terraform,
+# Dockerfiles, Kubernetes/Helm or CloudFormation are present, then writes a
+# concise markdown report.
 #
 #   --scope full     whole repository (default; used by the /security-audit skill)
 #   --scope changed  uncommitted changes only (used by the Stop hook)
@@ -25,7 +27,7 @@
 # =============================================================================
 set -uo pipefail
 # GUI-launched sessions (macOS apps) may not inherit the shell's PATH.
-export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:${HOME:-}/.local/bin"
 
 SCOPE="full"; FAST=0; HISTORY=0; REPORT=""
 while [ $# -gt 0 ]; do
@@ -34,7 +36,7 @@ while [ $# -gt 0 ]; do
     --fast)    FAST=1; shift ;;
     --history) HISTORY=1; shift ;;
     --report)  REPORT="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 64 ;;
   esac
 done
@@ -53,6 +55,9 @@ cd "$ROOT" || exit 2
 OUT="$ROOT/.security-audit"
 mkdir -p "$OUT" && printf '*\n' > "$OUT/.gitignore"
 rm -f "$OUT"/*.json "$OUT"/*.log "$OUT"/*.txt 2>/dev/null
+# Trivy reads trivy.yaml and .trivyignore from the repository, which could lower severities or hide findings.
+# Accepted risks go in .security-exceptions.tsv instead, so Trivy gets empty files here.
+: > "$OUT/trivy.yaml"; : > "$OUT/trivyignore"
 
 if [ "$IS_GIT" -eq 0 ] && [ "$SCOPE" != "full" ]; then
   # Without git there is no notion of "changed"; fall back to a full scan.
@@ -136,7 +141,12 @@ unavailable() { # unavailable CATEGORY TOOL REASON
   NOTES+="- **$2 unavailable**: $3"$'\n'
   mark "$1" UNAVAILABLE
 }
-have() { command -v "$1" >/dev/null 2>&1; }
+# SECURITY_AUDIT_HIDE_TOOLS (space-separated, used by the tests) makes a tool look absent. That can only
+# block a required step or skip an optional one, never make a check pass.
+have() {
+  case " ${SECURITY_AUDIT_HIDE_TOOLS:-} " in *" $1 "*) return 1 ;; esac
+  command -v "$1" >/dev/null 2>&1
+}
 
 # Python tools: prefer the project .venv through uv, else a tool on PATH
 # (for example installed with `uv tool install`). Never installs.
@@ -186,7 +196,19 @@ if [ -n "$SPACED" ]; then # cannot be scanned reliably: fail closed, never skip 
   PY_DIRS=$(no_spaces "$PY_DIRS"); NODE_DIRS=$(no_spaces "$NODE_DIRS")
   MVN_DIRS=$(no_spaces "$MVN_DIRS"); GRADLE_DIRS=$(no_spaces "$GRADLE_DIRS")
 fi
-HAS_TF=$(find . -maxdepth 5 \( $PRUNE \) -prune -o -type f -name '*.tf' -print -quit 2>/dev/null)
+# Dependency lockfiles of ecosystems without a dedicated scanner here; Trivy audits them.
+OTHER_LOCKS=$(find . -maxdepth 4 \( $PRUNE \) -prune -o -type f \( -name go.mod -o -name Cargo.lock -o -name packages.lock.json \
+  -o -name packages.config -o -name Directory.Packages.props -o -name Gemfile.lock -o -name composer.lock -o -name pubspec.lock \
+  -o -name Package.resolved -o -name Podfile.lock -o -name mix.lock -o -name conan.lock \) -print 2>/dev/null | sed 's#^\./##' | sort -u)
+# IaC that Trivy checks: Terraform, Dockerfiles, Kubernetes manifests and Helm charts, CloudFormation.
+# YAML/JSON files count only when they look like a Kubernetes or CloudFormation document.
+IAC_FILES=$( {
+  find . -maxdepth 6 \( $PRUNE \) -prune -o -type f \( -name '*.tf' -o -name 'Dockerfile' -o -name 'Dockerfile.*' \
+    -o -name '*.Dockerfile' -o -name '*.dockerfile' -o -name 'Containerfile' -o -name 'Containerfile.*' -o -name 'Chart.yaml' \) -print
+  find . -maxdepth 6 \( $PRUNE \) -prune -o -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' -o -name '*.template' \) \
+    ! -name 'package*.json' ! -name 'composer.json' ! -name 'tsconfig*.json' -print0 \
+    | xargs -0 grep -lE '(^|[{,])[[:space:]]*"?(apiVersion|AWSTemplateFormatVersion)"?[[:space:]]*:|"?Type"?[[:space:]]*:[[:space:]]*"?AWS::' 2>/dev/null
+} 2>/dev/null | sed 's#^\./##' | sort -u )
 
 # =============================================================================
 # 1. Secret scan - gitleaks (all languages, mandatory)
@@ -572,23 +594,129 @@ for d in $GRADLE_DIRS; do
 done
 
 # =============================================================================
-# 5. Optional: Terraform / IaC misconfiguration with Trivy (if installed)
+# 5. Other ecosystems - Trivy (SCA) for Go, Rust, .NET, Ruby, PHP, Dart, Swift,
+#    CocoaPods, Elixir and Conan lockfiles. Python, Node.js and Java keep their own tools.
 # =============================================================================
-if [ -n "$HAS_TF" ] && have trivy && { [ "$SCOPE" = "full" ] || changed_match '\.tf$|\.tfvars$' >/dev/null; }; then
-  IAC="PASS"; rep=".security-audit/trivy-config.json"
-  cmd="trivy config --severity MEDIUM,HIGH,CRITICAL --exit-code 1 --format json --output $rep ."
-  $cmd >"$OUT/trivy.log" 2>&1; rc=$?
-  if [ $rc -eq 0 ]; then add_tool "trivy config" "$cmd" PASS
-  elif [ -s "$rep" ]; then
-    add_tool "trivy config" "$cmd" FINDINGS; CUR_CAT=IAC
-    while IFS=$'\t' read -r sev f l id title; do
-      add_finding "$(cap "$sev")" trivy "$f" "$l" "$id: $title" "Fix the Terraform resource or document an accepted risk"
-    done < <(jq -r '.Results[]? | .Target as $t | .Misconfigurations[]? | [(.Severity|ascii_downcase), $t, ((.CauseMetadata.StartLine // 0)|tostring), .ID, .Title] | @tsv' "$rep")
-  else add_tool "trivy config" "$cmd" "ERROR (rc=$rc)"; fi
+TRIVY_SCA_TYPES='["gomod","cargo","nuget","dotnet-core","packages-props","bundler","composer","pub","swift","cocoapods","hex","conan"]'
+other_in_scope() {
+  [ "$SCOPE" = "full" ] && return 0
+  grep -qxF -f "$CHANGED" <<< "$OTHER_LOCKS" 2>/dev/null && return 0
+  changed_match '(^|/)(go\.sum|Cargo\.toml|Gemfile|composer\.json|pubspec\.yaml|Package\.swift|Podfile|mix\.exs|conanfile\.(txt|py)|[^/]*\.(cs|fs|vb)proj)$' >/dev/null
+}
+if [ -n "$OTHER_LOCKS" ] && other_in_scope; then
+  CUR_CAT=SCA
+  first_lock=$(printf '%s\n' "$OTHER_LOCKS" | head -1)
+  if ! have trivy; then
+    unavailable SCA "trivy fs" "dependency lockfile found (for example $first_lock) but trivy is not on PATH. Install it: brew install trivy."
+  else
+    rep=".security-audit/trivy-fs.json"
+    sca_cmd=(trivy fs --config .security-audit/trivy.yaml --ignorefile .security-audit/trivyignore --skip-version-check --disable-telemetry --scanners vuln --severity MEDIUM,HIGH,CRITICAL
+      --skip-dirs '**/node_modules,**/.venv,**/.terraform,.security-audit' --format json --output "$rep" .)
+    cmd="${sca_cmd[*]}"
+    "${sca_cmd[@]}" >"$OUT/trivy-fs.log" 2>&1; rc=$?
+    # One row per package: every advisory id, the highest severity, the fixed versions Trivy knows.
+    rows=$(jq -r --argjson types "$TRIVY_SCA_TYPES" '
+      [.Results[]? | select(.Type as $x | $types | index($x)) | .Target as $f | .Vulnerabilities[]? | . + {f: $f}]
+      | group_by([.f, .PkgName, .InstalledVersion])[]
+      | [ (max_by({"CRITICAL":4,"HIGH":3,"MEDIUM":2,"LOW":1}[.Severity] // 0).Severity | ascii_downcase),
+          .[0].f, "\(.[0].PkgName) \(.[0].InstalledVersion): \([.[].VulnerabilityID] | unique | join(" "))",
+          ([.[].FixedVersion // empty | split(", ")[] | select(. != "")] | unique
+            | if length == 0 then "" else max_by(ltrimstr("v") | [scan("[0-9]+") | tonumber]) end) ] | @tsv' "$rep" 2>/dev/null)
+    if [ $rc -ne 0 ] || ! jq -e . "$rep" >/dev/null 2>&1; then
+      add_tool "trivy fs" "$cmd" "ERROR (rc=$rc)"; mark SCA UNAVAILABLE
+      NOTES+="- **trivy fs error** (often: the vulnerability database could not be downloaded): see .security-audit/trivy-fs.log"$'\n'
+    elif [ -z "$rows" ]; then
+      add_tool "trivy fs" "$cmd" PASS
+    else
+      add_tool "trivy fs" "$cmd" FINDINGS
+      while IFS=$'\t' read -r sev f issue fixes; do
+        if [ -n "$fixes" ]; then fix="Upgrade to $fixes or later (the highest fixed version listed) and update the lockfile"
+        else fix="No fixed version: document it and track the advisory"; fi
+        add_finding "$(cap "$sev")" trivy "$f" "-" "$issue" "$fix"
+      done <<< "$rows"
+    fi
+  fi
+  CUR_CAT=""
 fi
 
 # =============================================================================
-# 6. Optional: SonarQube (full scope only, so never in the Stop hook or commit gate)
+# 6. IaC misconfiguration - Trivy (required when IaC files are present)
+# =============================================================================
+iac_in_scope() { # full scope, or a changed file is IaC (or Terraform variables / Helm values)
+  [ "$SCOPE" = "full" ] && return 0
+  grep -qxF -f "$CHANGED" <<< "$IAC_FILES" 2>/dev/null && return 0
+  changed_match '\.tfvars$|(^|/)values[^/]*\.ya?ml$' >/dev/null
+}
+if [ -n "$IAC_FILES" ] && iac_in_scope; then
+  IAC="PASS"; CUR_CAT=IAC
+  first_iac=$(printf '%s\n' "$IAC_FILES" | head -1)
+  if ! have trivy; then
+    unavailable IAC trivy "IaC files found (for example $first_iac) but trivy is not on PATH. Install it: brew install trivy."
+  else
+    rep=".security-audit/trivy-config.json"
+    iac_cmd=(trivy config --config .security-audit/trivy.yaml --ignorefile .security-audit/trivyignore --skip-version-check --disable-telemetry --severity MEDIUM,HIGH,CRITICAL --exit-code 1
+      --skip-dirs '**/node_modules,**/.venv,**/.terraform,.security-audit' --format json --output "$rep" .)
+    cmd="${iac_cmd[*]}"
+    "${iac_cmd[@]}" >"$OUT/trivy-config.log" 2>&1; rc=$?
+    n=$(jq '[.Results[]?.Misconfigurations[]?] | length' "$rep" 2>/dev/null)
+    if [ -n "$n" ] && [ "$n" -gt 0 ]; then
+      add_tool "trivy config" "$cmd" FINDINGS
+      while IFS=$'\t' read -r sev f l id title; do
+        add_finding "$(cap "$sev")" trivy "$f" "$l" "$id: $title" "Fix the resource, or document an accepted risk"
+      done < <(jq -r '.Results[]? | .Target as $t | .Misconfigurations[]? | [(.Severity|ascii_downcase), $t,
+                ((.CauseMetadata.StartLine // "-")|tostring), (.ID // .AVDID), .Title] | @tsv' "$rep")
+    elif [ $rc -eq 0 ] && [ -n "$n" ]; then
+      add_tool "trivy config" "$cmd" PASS
+    else # no report, or a non-zero exit without findings: the check did not run
+      add_tool "trivy config" "$cmd" "ERROR (rc=$rc)"; mark IAC UNAVAILABLE
+      NOTES+="- **trivy config error** (often: the checks bundle could not be downloaded): see .security-audit/trivy-config.log"$'\n'
+    fi
+  fi
+  CUR_CAT=""
+fi
+
+# =============================================================================
+# 7. Optional: Semgrep (full scope only). Runs when semgrep is installed.
+#    Rules: SEMGREP_RULES, comma-separated local files, folders or registry ids;
+#    default p/owasp-top-ten, which Semgrep downloads from semgrep.dev. Metrics
+#    are off. ERROR/WARNING results fail; INFO results are listed. An installed
+#    Semgrep that cannot run is BLOCKED (uninstall it, or fix SEMGREP_RULES).
+# =============================================================================
+SEMGREP=""
+if [ "$SCOPE" = "full" ]; then
+  if ! have semgrep; then
+    NOTES+="- **Semgrep skipped** (optional): semgrep is not installed (brew install semgrep)."$'\n'
+  else
+    SEMGREP="PASS"; rep=".security-audit/semgrep.json"
+    sg_cmd=(semgrep scan --metrics=off --disable-version-check --quiet --json --output "$rep")
+    IFS=',' read -r -a sg_rules <<< "${SEMGREP_RULES:-p/owasp-top-ten}"
+    for r in "${sg_rules[@]}"; do
+      r="$(printf '%s' "$r" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"; [ -n "$r" ] && sg_cmd+=(--config "$r")
+    done
+    sg_cmd+=(--exclude .security-audit .)
+    cmd="${sg_cmd[*]}"
+    "${sg_cmd[@]}" >"$OUT/semgrep.log" 2>&1; rc=$?
+    if [ $rc -gt 1 ] || ! jq -e '.results | type == "array"' "$rep" >/dev/null 2>&1; then
+      add_tool semgrep "$cmd" "ERROR (rc=$rc)"; mark SEMGREP UNAVAILABLE
+      NOTES+="- **semgrep error** (often: registry rules could not be downloaded; set SEMGREP_RULES to a local rules file): see .security-audit/semgrep.log"$'\n'
+    else
+      rows=$(jq -r '.results[]? | [({"CRITICAL":"critical","ERROR":"high","HIGH":"high","WARNING":"medium","MEDIUM":"medium"}[.extra.severity // ""] // "low"),
+                .path, ((.start.line // 0)|tostring), .check_id, ((.extra.message // "")|gsub("[\\n\\r\\t]+"; " "))] | @tsv' "$rep" 2>/dev/null)
+      if [ -z "$rows" ]; then add_tool semgrep "$cmd" PASS
+      else
+        add_tool semgrep "$cmd" FINDINGS
+        while IFS=$'\t' read -r sev f l id msg; do
+          if [ "$sev" = "low" ]; then CUR_CAT=""; else CUR_CAT=SEMGREP; fi
+          add_finding "$(cap "$sev")" semgrep "$f" "$l" "$id: $msg" "Fix, or justify with a nosemgrep comment and a [SECURITY-TRADEOFF] note"
+        done <<< "$rows"
+        CUR_CAT=""
+      fi
+    fi
+  fi
+fi
+
+# =============================================================================
+# 8. Optional: SonarQube (full scope only, so never in the Stop hook or commit gate)
 #    Server: SONAR_HOST_URL (default http://localhost:9000, e.g. SonarQube
 #    Community in Docker). Token: SONAR_TOKEN. No server, no token or no
 #    sonar-scanner: skipped with a note. A failed quality gate is a FAIL.
@@ -658,9 +786,9 @@ fi
 # =============================================================================
 # Report
 # =============================================================================
-[ -n "$PY_DIRS$NODE_DIRS$MVN_DIRS$GRADLE_DIRS" ] || NOTES+="- No Python, Node.js or Java project detected; only the secret scan ran."$'\n'
+[ -n "$PY_DIRS$NODE_DIRS$MVN_DIRS$GRADLE_DIRS$OTHER_LOCKS" ] || NOTES+="- No Python, Node.js, Java or other lockfile-based project detected; no dependency audit or language SAST ran."$'\n'
 OVERALL="PASS"
-for v in "$SCA" "$SECRETS" "$SAST" "$IAC" "$SONAR"; do
+for v in "$SCA" "$SECRETS" "$SAST" "$IAC" "$SEMGREP" "$SONAR"; do
   [ "$v" = "FAIL" ] && OVERALL="FAIL"
 done
 [ "$BLOCKED" -eq 1 ] && OVERALL="BLOCKED"
@@ -676,7 +804,8 @@ done
   echo "| Dependency Audit | $SCA |"
   echo "| Secret Scan | $SECRETS |"
   echo "| SAST | $SAST |"
-  [ -n "$IAC" ] && echo "| IaC (Terraform) | $IAC |"
+  [ -n "$IAC" ] && echo "| IaC | $IAC |"
+  [ -n "$SEMGREP" ] && echo "| Semgrep | $SEMGREP |"
   [ -n "$SONAR" ] && echo "| SonarQube | $SONAR |"
   echo "| Overall | $OVERALL |"
   echo
@@ -703,5 +832,5 @@ done
   esac
 } > "$REPORT"
 
-echo "Security gate: $OVERALL (dependency audit $SCA, secrets $SECRETS, SAST $SAST$( [ -n "$IAC" ] && echo ", IaC $IAC")$( [ -n "$SONAR" ] && echo ", SonarQube $SONAR")). Report: ${REPORT#"$ROOT"/}"
+echo "Security gate: $OVERALL (dependency audit $SCA, secrets $SECRETS, SAST $SAST$( [ -n "$IAC" ] && echo ", IaC $IAC")$( [ -n "$SEMGREP" ] && echo ", Semgrep $SEMGREP")$( [ -n "$SONAR" ] && echo ", SonarQube $SONAR")). Report: ${REPORT#"$ROOT"/}"
 case "$OVERALL" in PASS) exit 0 ;; FAIL) exit 1 ;; *) exit 2 ;; esac

@@ -51,7 +51,7 @@ check "(cdk${S}+deploy|sam${S}+deploy|aws${S}+cloudformation${S}+(deploy|create-
   "deployments go through the pipeline with approval gates."
 check "(npm|pnpm|yarn)${S}+publish|twine${S}+upload|mvn${S}${NS}${S}deploy(${S}|\$)" \
   "publishing packages is a release step for humans."
-check "(gitleaks|bandit|pip-audit|semgrep|npm${S}+audit)${NS}(--exit-code[[:space:]=]+0|--no-fail|--exit-zero|\|\|${S}*true)" \
+check "(gitleaks|bandit|pip-audit|semgrep|trivy|npm${S}+audit)${NS}(--exit-code[[:space:]=]+0|--no-fail|--exit-zero|\|\|${S}*true)" \
   "security scanners must not be run in a mode that hides failures."
 check "claude${S}+plugins?${S}+(disable|uninstall|remove|rm)(${S}|\$)" \
   "turning off the security plugin is a decision for a human, not the coding agent."
@@ -59,8 +59,8 @@ if [[ "$C" =~ \.claude(/|\\)(settings(\.local)?\.json|plugins) ]]; then
   check "(${START}(rm|mv|cp|truncate|shred|tee|dd|ln)${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*\.claude)" \
     "Claude Code settings and installed plugins are not changed through the shell. Ask a human."
 fi
-if [[ "$C" =~ (\.security-audit|SECURITY_AUDIT_REPORT\.md|\.security-exceptions\.tsv|\.gitleaks\.toml|\.gitleaksignore|\.semgrepignore) ]]; then
-  check "(${START}(rm|mv|cp|truncate|shred|tee|dd)${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*(\.security-audit|SECURITY_AUDIT_REPORT|security-exceptions|gitleaks|semgrepignore))" \
+if [[ "$C" =~ (\.security-audit|SECURITY_AUDIT_REPORT\.md|\.security-exceptions\.tsv|\.gitleaks\.toml|\.gitleaksignore|\.semgrepignore|\.trivyignore) ]]; then
+  check "(${START}(rm|mv|cp|truncate|shred|tee|dd)${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*(\.security-audit|SECURITY_AUDIT_REPORT|security-exceptions|gitleaks|semgrepignore|trivyignore))" \
     "security reports, the exceptions register and scanner config are not changed through the shell. Record findings in SECURITY_AUDIT_REPORT.md with the Edit tool; exceptions are added by a human reviewer."
 fi
 

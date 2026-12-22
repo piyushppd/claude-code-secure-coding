@@ -6,7 +6,7 @@
 # file rules as managed/managed-settings.json:
 #   * Read / Grep: no .env files, private keys and keystores, Terraform state,
 #     secrets/ folders, or cloud, SSH, Docker and package-registry credentials.
-#   * Edit / Write: no change to the exceptions register, gitleaks config,
+#   * Edit / Write: no change to the exceptions register, gitleaks, Semgrep or Trivy ignore files,
 #     Claude Code settings or installed plugins (a human approves those).
 # Paths are compared in lower case, because macOS file systems usually ignore case.
 # =============================================================================
@@ -47,7 +47,7 @@ case "$TOOL" in
     ;;
   Edit|Write|MultiEdit|NotebookEdit)
     case "$B" in
-      .security-exceptions.tsv|.gitleaksignore|.gitleaks.toml)
+      .security-exceptions.tsv|.gitleaksignore|.gitleaks.toml|.semgrepignore|.trivyignore|.trivyignore.yaml)
         deny "the exceptions register and scanner config are changed by a human reviewer, not the coding agent." ;;
     esac
     case "/$P" in

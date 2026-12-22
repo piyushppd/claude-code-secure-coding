@@ -11,7 +11,7 @@ anything is committed.
 | Component | What it does |
 |---|---|
 | **Secure coding standards** | Loaded into every session: OWASP Top 10 / CWE Top 25 practices, input validation, injection prevention, auth and session rules, crypto defaults, secrets handling, logging, AI/LLM and Terraform patterns, and a fix-or-document policy for findings. |
-| **Scan when Claude finishes** (Stop hook) | Scans what Claude changed: secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit), and SAST on changed files (Bandit + Ruff, ESLint security rules). Findings send Claude back to fix them. |
+| **Scan when Claude finishes** (Stop hook) | Scans what Claude changed: secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit, and Trivy for Go, Rust, .NET, Ruby, PHP, Dart, Swift and Elixir lockfiles), SAST on changed files (Bandit + Ruff, ESLint security rules), and IaC misconfiguration if a Terraform, Dockerfile, Kubernetes/Helm or CloudFormation file changed (Trivy). Findings send Claude back to fix them. |
 | **Commit gate** (PreToolUse hook) | Before any `git commit` by Claude, runs the full gate, including OWASP Dependency-Check and SpotBugs + FindSecBugs for Java. Findings, or a required tool that is missing, **block the commit**. |
 | **Command guard** | Blocks `curl \| sh`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. |
 | **File guard** (PreToolUse hook) | Claude cannot read `.env` files, private keys, Terraform state or cloud, SSH and registry credentials, and cannot edit the exceptions register, gitleaks config, Claude Code settings or installed plugins. It also blocks turning the plugin off from the shell. A plugin cannot ship deny rules, so this hook enforces them wherever the plugin is installed. |
@@ -31,11 +31,15 @@ The plugin never installs anything itself. Install the tools once with [Homebrew
 ```bash
 git clone https://github.com/piyushppd/claude-code-secure-coding.git
 cd claude-code-secure-coding
-brew bundle --file=templates/Brewfile        # jq, gitleaks, uv, node, Java tools, optional trivy
+brew bundle --file=templates/Brewfile        # jq, gitleaks, uv, node, trivy, Java tools
 uv tool install pip-audit && uv tool install bandit && uv tool install ruff
 ```
 
 Only Java projects need `openjdk@21`, `maven` and `gradle`; remove those lines from the Brewfile if you don't use Java.
+`trivy` is required in any repository with Terraform, Dockerfiles, Kubernetes or Helm manifests, CloudFormation, or a
+Go, Rust, .NET, Ruby, PHP, Dart, Swift, CocoaPods, Elixir or Conan lockfile: if those files are present and Trivy is
+missing, the gate reports **BLOCKED**. Commit the lockfile (`Cargo.lock`, `Gemfile.lock`, `composer.lock`,
+`packages.lock.json` …); without one, Trivy cannot see the resolved versions.
 
 ### 2. Install the plugin
 
@@ -70,7 +74,7 @@ Copy what applies from `templates/` and commit it:
 | `gitleaks.toml` | `.gitleaks.toml` | Extends the default rules; allowlist only reviewed false positives. |
 | `security-exceptions.tsv` | `.security-exceptions.tsv` | Accepted-risk register (see below). |
 | `env.example` | `.env.example` | Names of required environment variables, never values. |
-| `pre-commit-config.yaml` | `.pre-commit-config.yaml` | gitleaks on commits made by people, not only by Claude. |
+| `pre-commit-config.yaml` | `.pre-commit-config.yaml` | gitleaks, Semgrep (OWASP Top 10) and Bandit on commits made by people, not only by Claude. Delete the Bandit block in non-Python repositories. |
 
 Also commit your lockfiles, and add CODEOWNERS entries for `.security-exceptions.tsv`, `.gitleaks.toml`,
 `.gitleaksignore` and `.claude/settings.json` so a security reviewer approves changes to them.
@@ -93,10 +97,27 @@ architecture decision, a secret that needs rotating) are documented in `SECURITY
 **Sample keys.** In documentation and tests, describe a key's format instead of printing a realistic fake key. Once
 committed, it is flagged by every `--history` scan, even after it is removed. Tests that need one should build it at run time.
 
-**Exceptions.** A security reviewer can accept a dependency or Terraform advisory in `.security-exceptions.tsv`
+**Exceptions.** A security reviewer can accept a dependency or IaC advisory (for example `CVE-…`, `GHSA-…`, `DS-0002`, `KSV-0012`) in `.security-exceptions.tsv`
 (advisory id, expiry date, ticket, reason). Every advisory in a finding must be listed, and an entry stops working on
 its expiry date. Secrets use `.gitleaks.toml` / `.gitleaksignore`; SAST uses inline suppressions with a
 `[SECURITY-TRADEOFF]` note. Claude cannot edit these files.
+
+## Optional: Semgrep in the full audit
+
+When `semgrep` is installed (`brew install semgrep`), `/secure-coding:security-audit` also runs it across every
+language in the repository, which covers languages the per-language SAST tools do not (Go, C#, PHP, Ruby …).
+It never runs in the Stop hook or the commit gate.
+
+- **Rules:** by default `p/owasp-top-ten`, which Semgrep downloads from the Semgrep registry (semgrep.dev) on each run.
+  For offline or locked-down machines, keep a reviewed copy of the rules in the repository or on the machine and set
+  `SEMGREP_RULES` to it (comma-separated files, folders or registry ids), for example
+  `export SEMGREP_RULES=$HOME/semgrep-rules/owasp.yml`. Registry rules are under the Semgrep Rules License; check it
+  fits your use.
+- **No telemetry:** the audit passes `--metrics=off` and `--disable-version-check`. Your code is not uploaded.
+- **Results:** ERROR and WARNING results fail the audit; INFO results are listed only. An installed Semgrep that cannot
+  run (for example, the registry is unreachable) reports **BLOCKED**: fix `SEMGREP_RULES` or uninstall Semgrep.
+- **False positives:** suppress inline with `# nosemgrep: <rule-id>` and a `[SECURITY-TRADEOFF]` note. Claude cannot edit
+  `.semgrepignore`.
 
 ## Optional: SonarQube Community on your Mac
 
@@ -147,7 +168,9 @@ uv run $T/ai_triage.py .security-audit/findings.sarif --backend claude-cli \
 ```
 
 - **One format.** `sarif_normalize.py` reads gitleaks JSON, SonarQube issues and hotspots JSON, and any SARIF file
-  (Semgrep, gitleaks, CodeQL, ...), and writes one SARIF 2.1.0 log. Standard library only.
+  (Semgrep, gitleaks, CodeQL, ...), and writes one SARIF 2.1.0 log. Standard library only. The audit's own Semgrep step
+  saves JSON, which it does not read; to triage Semgrep findings, first export them with
+  `semgrep scan --metrics=off --sarif -o .security-audit/semgrep.sarif --config <rules> .`
 - **Backends.** `claude-cli` uses your Claude Code sign-in through `claude -p` (no tools, hooks off, empty working
   folder). `api` uses the Anthropic API (`ant auth login` or `ANTHROPIC_API_KEY`). Default model `claude-opus-5-5`.
 - **What leaves your Mac.** The rule, its message and numbered source lines around the finding (the whole file when it
@@ -193,6 +216,7 @@ override teams' own settings.
 | Gate says **BLOCKED: … unavailable** | Install the named tool (step 1). Claude Code launched from the Dock may not see your shell PATH; the hooks also look in `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`. |
 | ESLint reported as unavailable | Add `eslint` and `eslint-plugin-security` as devDependencies and the `eslint.config.mjs` template. |
 | Dependency-Check error | Set `NVD_API_KEY`, and let the first database download finish. |
+| `trivy config error` | Trivy downloads its checks bundle (and, for dependencies, its vulnerability database) from `mirror.gcr.io` or `ghcr.io` on first use. Allow those hosts, or point Trivy at an internal mirror (`--checks-bundle-repository`, `--db-repository`). |
 | Too many `security/detect-object-injection` findings | Review them; suppress confirmed false positives inline with a `[SECURITY-TRADEOFF]` note. |
 | Commit blocked by an old, unrelated issue | The gate scans all uncommitted changes. Fix it, or commit the unrelated change separately. |
 
@@ -223,6 +247,7 @@ tests/                                 offline tests (CI on macOS and Linux), tr
 | No auto-install; a missing tool means BLOCKED | Agents must not escalate privileges or pull unvetted binaries |
 | Python tools run through uv | Project-local, reproducible tool execution |
 | Plugin versions checked 16 Dec 2026: Dependency-Check 13.1.0, SpotBugs Maven 4.10.5.0, FindSecBugs 1.14.0, SpotBugs Gradle 6.5.15 | Re-check before use; pinned versions go stale |
+| Trivy runs with empty `trivy.yaml` and `.trivyignore`, telemetry and version check off | Repository files cannot lower the threshold or hide findings; accepted risks go in the expiring exceptions register |
 | ISO dates; PDPA and NRIC/FIN handling | Singapore context |
 
 ## Framework alignment (our mapping)
@@ -241,11 +266,13 @@ tests/                                 offline tests (CI on macOS and Linux), tr
 - **CI**: `tests/run-tests.sh` (gate, hooks and standards size, offline) on macOS and Linux;
   `dependency-check.yml` runs Dependency-Check end to end with the `NVD_API_KEY` secret; `tests/test_triage.py` checks
   the SARIF normaliser, secret masking, suppressions and eval scoring with the model stubbed.
+- **Trivy 0.77.0 and Semgrep 1.190.0** (Linux, 21 Dec 2026): IaC findings in a Dockerfile and a Kubernetes manifest,
+  Go module advisories, a `.trivyignore` that no longer hides findings, and Semgrep with a local rules file. Not yet
+  run on a Mac, and the registry ruleset `p/owasp-top-ten` was not reachable from the test machine.
 
 ## Roadmap
 
 - Windows support (Git Bash or PowerShell hooks).
-- Optional Semgrep taint analysis in the full audit (SonarQube Community has none).
 - AI triage evals for gitleaks and SonarQube, once labelled samples exist; triage that can read called functions.
 
 ## License

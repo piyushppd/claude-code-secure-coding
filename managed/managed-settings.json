@@ -32,6 +32,8 @@
       "Edit(**/.security-exceptions.tsv)",
       "Edit(**/.gitleaksignore)",
       "Edit(**/.gitleaks.toml)",
+      "Edit(**/.semgrepignore)",
+      "Edit(**/.trivyignore)",
       "Edit(**/.claude/settings.json)",
       "Edit(**/.claude/settings.local.json)",
       "Bash(sudo *)",

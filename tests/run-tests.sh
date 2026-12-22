@@ -29,6 +29,15 @@ else hits=$(git diff HEAD --name-only -G PLANTED_SECRET 2>/dev/null); fi
 [ -z "$hits" ] && { echo "[]" > "$rep"; exit 0; }
 printf "%s\n" "$hits" | jq -R "{File:., StartLine:1, RuleID:\"stub\"}" | jq -s . > "$rep"; exit 1'
 
+# semgrep stub (optional full-audit step): copies $SG_DIR/out.json (default: no results) to --output and exits with
+# $SG_DIR/rc; records argv. A stub, so a semgrep installed on the test machine never runs here.
+export SG_DIR="$T/sg"; mkdir -p "$SG_DIR"
+stub semgrep '
+echo "$@" >> "$SG_DIR/argv"; out=""; args=("$@")
+for ((i=0;i<${#args[@]};i++)); do [ "${args[$i]}" = --output ] && out="${args[$((i+1))]}"; done
+if [ -f "$SG_DIR/out.json" ]; then cp "$SG_DIR/out.json" "$out"; else echo "{\"results\":[],\"errors\":[]}" > "$out"; fi
+exit "$(cat "$SG_DIR/rc" 2>/dev/null || echo 0)"'
+
 new_repo() { # new_repo NAME -> sets R, with one commit
   R="$T/$1"; mkdir -p "$R"; cd "$R" || exit 1
   git init -q .; git config user.email t@example.com; git config user.name t
@@ -112,6 +121,71 @@ ok "gradle findings fail" 1 "$RC"; has "gradle: CVE listed" 'CVE-2021-44228' "$R
 java_stub gradle build/reports/dependency-check "" 1 "Task not found" 1; audit full; ok "gradle: missing plugin is BLOCKED" 2 "$RC"
 java_stub gradle build/reports/dependency-check "$DC_CLEAN" 0 "" 0; audit full; ok "gradle: clean passes" 0 "$RC"
 
+echo "# iac (trivy config)"
+# trivy stub: copies $TV_DIR/<config|fs>.json to --output (if present) and exits with $TV_DIR/<mode>.rc; records argv.
+stub trivy '
+echo "$@" >> "$TV_DIR/argv"; mode="$1"; out=""; args=("$@")
+for ((i=0;i<${#args[@]};i++)); do [ "${args[$i]}" = --output ] && out="${args[$((i+1))]}"; done
+[ -f "$TV_DIR/$mode.json" ] && cp "$TV_DIR/$mode.json" "$out"
+exit "$(cat "$TV_DIR/$mode.rc" 2>/dev/null || echo 0)"'
+export TV_DIR="$T/tv"; mkdir -p "$TV_DIR"; : > "$TV_DIR/argv"
+TV_CLEAN='{"Results":[{"Target":"Dockerfile","Class":"config","Type":"dockerfile"}]}'
+TV_BAD='{"Results":[{"Target":"Dockerfile","Class":"config","Type":"dockerfile","Misconfigurations":[{"ID":"DS-0002","Title":"Image user should not be root","Severity":"HIGH","CauseMetadata":{}}]},{"Target":"k8s/web.yaml","Class":"config","Type":"kubernetes","Misconfigurations":[{"ID":"KSV-0012","Title":"Runs as root user","Severity":"MEDIUM","CauseMetadata":{"StartLine":9}}]}]}'
+tv() { echo "$2" > "$TV_DIR/$1.json"; echo "$3" > "$TV_DIR/$1.rc"; } # tv MODE JSON RC
+new_repo iac; printf 'FROM ubuntu:24.04\n' > Dockerfile; git add -A; git commit -qm docker
+SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "iac: Dockerfile without trivy is BLOCKED" 2 "$RC"
+has "iac: summary row" '\| IaC \| UNAVAILABLE \|' "$REP"; has "iac: install hint" 'brew install trivy' "$REP"
+tv config "$TV_CLEAN" 0; audit full; ok "iac: clean passes" 0 "$RC"; has "iac: pass row" '\| IaC \| PASS \|' "$REP"
+has "iac: no telemetry or version check" 'disable-telemetry' "$TV_DIR/argv"
+has "iac: repo trivy.yaml and .trivyignore are not used" '--config .security-audit/trivy.yaml --ignorefile .security-audit/trivyignore' "$TV_DIR/argv"
+tv config "$TV_BAD" 1; audit full; ok "iac: misconfigurations fail" 1 "$RC"
+has "iac: Dockerfile finding" '\| High \| trivy \| Dockerfile \| - \| DS-0002' "$REP"; has "iac: Kubernetes finding" '\| Medium \| trivy \| k8s/web.yaml \| 9 \| KSV-0012' "$REP"
+printf 'DS-0002\t2999-01-01\tPVR-2\tok\nKSV-0012\t2999-01-01\tPVR-2\tok\n' > .security-exceptions.tsv
+audit full; ok "iac: accepted risks pass" 0 "$RC"; has "iac: accepted row" 'Accepted \| trivy' "$REP"; rm .security-exceptions.tsv
+rm -f "$TV_DIR/config.json"; echo 1 > "$TV_DIR/config.rc"; audit full; ok "iac: trivy error is BLOCKED" 2 "$RC"
+echo x >> README.md; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "iac: not run when no IaC file changed" 0 "$RC"
+echo '# x' >> Dockerfile; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "iac: runs when a Dockerfile changed" 2 "$RC"
+new_repo iac-yaml; mkdir -p .github/workflows k8s; printf 'on: push\njobs: {}\n' > .github/workflows/ci.yml
+SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "iac: plain YAML is not IaC" 0 "$RC"
+printf 'apiVersion: v1\nkind: Pod\nmetadata: {name: x}\n' > k8s/pod.yaml
+SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "iac: Kubernetes manifest detected" 2 "$RC"
+rm k8s/pod.yaml; printf '{"AWSTemplateFormatVersion":"2010-09-09","Resources":{}}\n' > stack.json
+SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "iac: CloudFormation detected" 2 "$RC"
+rm stack.json; touch main.tf; SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "iac: Terraform detected" 2 "$RC"
+
+echo "# other ecosystems (trivy fs)"
+FS_BAD='{"Results":[{"Target":"go.mod","Class":"lang-pkgs","Type":"gomod","Vulnerabilities":[{"VulnerabilityID":"CVE-2023-39325","PkgName":"golang.org/x/net","InstalledVersion":"v0.1.0","FixedVersion":"0.17.0","Severity":"HIGH"},{"VulnerabilityID":"GO-2024-2687","PkgName":"golang.org/x/net","InstalledVersion":"v0.1.0","FixedVersion":"0.23.0","Severity":"CRITICAL"}]},{"Target":"package-lock.json","Class":"lang-pkgs","Type":"npm","Vulnerabilities":[{"VulnerabilityID":"GHSA-npm-only","PkgName":"minimist","InstalledVersion":"0.0.8","Severity":"HIGH"}]}]}'
+FS_NPM_ONLY='{"Results":[{"Target":"package-lock.json","Class":"lang-pkgs","Type":"npm","Vulnerabilities":[{"VulnerabilityID":"GHSA-npm-only","PkgName":"minimist","InstalledVersion":"0.0.8","Severity":"HIGH"}]}]}'
+new_repo golang; printf 'module x\n\ngo 1.22\n' > go.mod; git add -A; git commit -qm go
+SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "go: lockfile without trivy is BLOCKED" 2 "$RC"; has "go: names trivy fs" 'trivy fs unavailable' "$REP"
+tv fs "$FS_BAD" 0; audit full; ok "go: vulnerable module fails" 1 "$RC"
+has "go: one row per package, highest severity" '\| Critical \| trivy \| go.mod \| - \| golang.org/x/net v0.1.0: CVE-2023-39325 GO-2024-2687' "$REP"
+has "go: highest fixed version" 'Upgrade to 0.23.0 or later' "$REP"
+ok "go: npm results are left to npm audit" 0 "$(grep -c GHSA-npm-only "$REP")"
+printf 'CVE-2023-39325\t2999-01-01\tPVR-3\tok\n' > .security-exceptions.tsv; audit full; ok "go: every advisory must be accepted" 1 "$RC"
+printf 'CVE-2023-39325\t2999-01-01\tPVR-3\tok\nGO-2024-2687\t2999-01-01\tPVR-3\tok\n' > .security-exceptions.tsv; audit full; ok "go: all accepted passes" 0 "$RC"; rm .security-exceptions.tsv
+tv fs "$FS_NPM_ONLY" 0; audit full; ok "go: clean passes" 0 "$RC"
+rm -f "$TV_DIR/fs.json"; echo 1 > "$TV_DIR/fs.rc"; audit full; ok "go: trivy error is BLOCKED" 2 "$RC"
+echo x >> README.md; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "go: not run when no lockfile changed" 0 "$RC"
+touch go.sum; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "go: runs when go.sum changed" 2 "$RC"
+new_repo rust; touch Cargo.lock; SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "rust: Cargo.lock detected" 2 "$RC"
+
+echo "# semgrep (optional, full scope only)"
+SG_BAD='{"results":[{"check_id":"python.lang.security.audit.subprocess-shell-true","path":"app.py","start":{"line":3},"extra":{"severity":"ERROR","message":"shell=True\nis dangerous"}}],"errors":[]}'
+SG_INFO='{"results":[{"check_id":"generic.info","path":"app.py","start":{"line":1},"extra":{"severity":"INFO","message":"note"}}],"errors":[]}'
+new_repo sg; echo 'x=1' > app.py
+SECURITY_AUDIT_HIDE_TOOLS=semgrep audit full; ok "semgrep: not installed is skipped" 0 "$RC"; has "semgrep: skip noted" 'Semgrep skipped' "$REP"
+: > "$SG_DIR/argv"; audit full; ok "semgrep: no results passes" 0 "$RC"; has "semgrep: summary row" '\| Semgrep \| PASS \|' "$REP"
+has "semgrep: metrics off" '--metrics=off' "$SG_DIR/argv"; has "semgrep: default OWASP rules" '--config p/owasp-top-ten' "$SG_DIR/argv"
+: > "$SG_DIR/argv"; SEMGREP_RULES='rules/local.yml, p/secrets' audit full
+has "semgrep: SEMGREP_RULES used" '--config rules/local.yml --config p/secrets' "$SG_DIR/argv"
+echo "$SG_BAD" > "$SG_DIR/out.json"; audit full; ok "semgrep: ERROR result fails" 1 "$RC"
+has "semgrep: finding row, message on one line" '\| High \| semgrep \| app.py \| 3 \| python.lang.security.audit.subprocess-shell-true: shell=True is dangerous' "$REP"
+echo "$SG_INFO" > "$SG_DIR/out.json"; audit full; ok "semgrep: INFO is listed, not failed" 0 "$RC"; has "semgrep: INFO row" '\| Low \| semgrep' "$REP"
+rm "$SG_DIR/out.json"; echo 7 > "$SG_DIR/rc"; audit full; ok "semgrep: error is BLOCKED" 2 "$RC"
+: > "$SG_DIR/argv"; echo 'y=2' >> app.py; audit changed; ok "semgrep: never runs in the gate scopes" 0 "$(wc -l < "$SG_DIR/argv" | tr -d ' ')"
+rm -f "$SG_DIR/rc"
+
 echo "# sonarqube (optional, full scope only)"
 # curl stub: answers the SonarQube Web API from files; records its argv to prove the token is never there.
 stub curl '
@@ -153,7 +227,9 @@ deny~kubectl apply -f x.yaml
 deny~npm publish
 deny~yarn npm publish
 deny~gitleaks dir . || true
+deny~trivy config --exit-code 0 .
 deny~echo x > .gitleaks.toml
+deny~echo DS-0002 >> .trivyignore
 deny~claude plugin disable secure-coding@secure-coding-tools
 deny~claude plugin uninstall secure-coding
 deny~echo {} > ~/.claude/settings.json
@@ -211,6 +287,8 @@ deny~Read~infra/terraform.tfstate
 deny~Grep~/Users/dev/.ssh
 allow~Read~src/app.py
 deny~Edit~.gitleaks.toml
+deny~Write~.semgrepignore
+deny~Write~.trivyignore
 deny~Write~.security-exceptions.tsv
 deny~Write~.claude/settings.json
 deny~Edit~/Users/dev/.claude/plugins/cache/x/hooks/hooks.json
