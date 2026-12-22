@@ -31,6 +31,8 @@ jobs:
         run: BASH_UNDER_TEST=/bin/bash /bin/bash tests/run-tests.sh
       - if: runner.os != 'macOS'
         run: bash tests/run-tests.sh
+      - name: AI triage and eval scoring (offline, model stubbed)
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
   plugin:
     # The plugin manifest, hooks, skills and marketplace entry, checked by Claude Code's own validator.
     runs-on: ubuntu-latest

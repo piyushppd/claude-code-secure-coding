@@ -59,6 +59,27 @@ Never suppress a finding to make the gate pass. Inline suppressions (`# nosec Bâ
 are only for confirmed false positives and need a `[SECURITY-TRADEOFF]` comment. Do not edit `.gitleaksignore`,
 `.gitleaks.toml`, `.semgrepignore`, `.trivyignore` or `.security-exceptions.tsv`; a human reviewer approves exceptions.
 
+### Optional: AI triage of the findings
+
+Only when the user asks for AI triage (it sends code to Claude and costs tokens). First merge every scanner's output
+into one SARIF file, then triage it:
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/../../triage/sarif_normalize.py" --audit-dir .security-audit -o .security-audit/findings.sarif
+uv run "${CLAUDE_SKILL_DIR}/../../triage/ai_triage.py" .security-audit/findings.sarif --backend claude-cli \
+  -o .security-audit/triaged.sarif --summary .security-audit/ai-triage.md --cache .security-audit/ai-triage-cache.jsonl
+```
+
+To include Semgrep, export its findings as SARIF first, with the same rules as the audit (`SEMGREP_RULES`, default
+`p/owasp-top-ten`): `semgrep scan --metrics=off --sarif -o .security-audit/semgrep.sarif --config <rules> .`
+The audit's own `semgrep.json` is not read by the normaliser, which picks up any `*.sarif` in `.security-audit/`.
+
+Use `--backend api` when an Anthropic API key is set
+instead of a Claude Code sign-in. Treat the triage as advice: an AI "false positive" is a suppression `underReview`,
+never a reason to skip a fix or to edit the exceptions files, and it does not change PASS or FAIL. Use it to order
+the work: fix the `true_positive` and `uncertain` findings first (step 3), document each `false_positive` with the
+triage rationale in the **Recommended Fix** column for a reviewer to accept, then re-run the audit (step 4) to confirm.
+
 ## 4. Re-run and finalise the report
 
 After fixing, run the script again so the report reflects the final state. Then edit `SECURITY_AUDIT_REPORT.md`
@@ -73,7 +94,7 @@ prose and no copy of the chat.
 - Otherwise list, in a short table: what you fixed, what is documented and needs a human (rotation, PVR, architecture
   decision, exception approval), and what still blocks the commit.
 - If a semantic issue needs deeper analysis (complex input-to-sink data flows) and Semgrep is not installed, suggest
-  installing it so the full audit includes it (see the README).
+  installing it so the full audit includes it (see the README), optionally followed by AI triage (above).
 
 Remember that this audit is the developer-side layer only. SonarQube, Trivy in CodeBuild, Dependabot, GitHub secret
 scanning and VA/DAST still run in the pipeline.
