@@ -1,0 +1,205 @@
+# SECURITY CONTEXT
+# Entry Points  : pull requests, pushes to main, a weekly schedule, manual runs
+# Trust Boundary: pull request code is untrusted; it is scanned, never built or run
+# Data Sinks    : the job log; your SonarQube server (optional)
+# Auth Required : read-only GITHUB_TOKEN; SONAR_TOKEN for SonarQube only
+# Sensitive Data: source code; secret findings are redacted in the log
+# Known Risks   : a pull request can edit this file and the scanner config, so protect them with CODEOWNERS
+# Created       : 2026-12-22
+#
+# Security scan, the pipeline counterpart of the secure-coding plugin's gate.
+# Copy to .github/workflows/security-scan.yml in your project, then search for "EDIT".
+# Then make the "security-gate" check required in branch protection.
+#
+# Network: the jobs download gitleaks and Trivy (github.com), the Semgrep image (Docker Hub), Semgrep rules
+# (semgrep.dev) and Trivy's vulnerability database and checks (mirror.gcr.io / ghcr.io). Where those are not
+# allowed, point the variables below at internal mirrors.
+name: security-scan
+
+on:
+  pull_request:
+  push:
+    branches: [main]            # EDIT: your default branch
+  schedule:
+    - cron: "17 22 * * 0"       # EDIT: weekly, Monday 06:17 SGT. Catches advisories published after the last commit.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-scan-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Versions and checksums checked 2026-12-22. Change both together, from the release's checksums file.
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+  GITLEAKS_BASE_URL: https://github.com/gitleaks/gitleaks/releases/download   # EDIT for a mirror
+  TRIVY_VERSION: "0.77.0"
+  TRIVY_SHA256: "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+  TRIVY_BASE_URL: https://github.com/aquasecurity/trivy/releases/download     # EDIT for a mirror
+  # For a mirror, also set TRIVY_DB_REPOSITORY, TRIVY_JAVA_DB_REPOSITORY and TRIVY_CHECKS_BUNDLE_REPOSITORY here.
+  SEMGREP_IMAGE: semgrep/semgrep@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402  # 1.190.0
+  # EDIT: comma-separated registry ids, or paths to reviewed rule files in your repository (no semgrep.dev needed).
+  SEMGREP_RULES: p/owasp-top-ten
+
+jobs:
+  secrets:
+    runs-on: ubuntu-latest      # EDIT for self-hosted runners (the downloads are Linux x64)
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks (checksum verified)
+        run: |
+          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$f" "$GITLEAKS_BASE_URL/v${GITLEAKS_VERSION}/$f"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" gitleaks
+      # .gitleaks.toml and .gitleaksignore in the repository apply, as they do in the plugin.
+      - name: Scan the current files
+        run: '"$RUNNER_TEMP/gitleaks" dir . --no-banner --redact --verbose --exit-code 1'
+      # A secret added and then removed is still compromised. To scan all history once, run: gitleaks git .
+      - name: Scan the new commits
+        if: (success() || failure()) && (github.event_name == 'pull_request' || github.event_name == 'push')
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          range="$HEAD"   # new branch or rewritten history: scan everything reachable
+          if git rev-parse -q --verify "$BASE^{commit}" >/dev/null; then range="$BASE..$HEAD"; fi
+          git rev-list --count "$range"   # fails the step if the range cannot be read
+          "$RUNNER_TEMP/gitleaks" git . --log-opts="$range" --no-banner --redact --verbose --exit-code 1
+
+  sast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # ERROR and WARNING results fail, INFO results are listed only: the same rule as the plugin.
+      # A Semgrep that cannot run (for example, rules not reachable) fails the job.
+      - name: Semgrep
+        run: |
+          configs=()
+          IFS=',' read -r -a rules <<< "$SEMGREP_RULES"
+          for r in "${rules[@]}"; do configs+=(--config "$(echo "$r" | xargs)"); done
+          mkdir -p "$RUNNER_TEMP/sg"
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/sg:/out" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --metrics=off --disable-version-check --quiet --json --output /out/semgrep.json "${configs[@]}" .
+          jq -r '.results[] | "\(.extra.severity) \(.path):\(.start.line) \(.check_id)"' "$RUNNER_TEMP/sg/semgrep.json"
+          n=$(jq '[.results[] | select(.extra.severity | IN("CRITICAL","ERROR","HIGH","WARNING","MEDIUM"))] | length' "$RUNNER_TEMP/sg/semgrep.json")
+          echo "$n finding(s) fail the gate"
+          [ "$n" -eq 0 ]
+
+  dependencies-iac:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Trivy reads resolved versions. Without a lockfile it would find nothing and pass, so fail instead.
+      - name: Require lockfiles
+        run: |
+          bad=0
+          fail() { echo "::error file=$1::$2"; bad=1; }
+          has_lock() { # has_lock DIR NAME... : in DIR or a parent (workspaces keep one at the top)
+            local d="$1" f; shift
+            while :; do
+              for f in "$@"; do [ -f "$d/$f" ] && return 0; done
+              [ "$d" = . ] && return 1
+              d=$(dirname "$d")
+            done
+          }
+          while IFS= read -r f; do   # EDIT: skip example or fixture folders here if needed
+            d=$(dirname "$f")
+            case "${f##*/}" in
+              package.json)
+                has_lock "$d" package-lock.json pnpm-lock.yaml yarn.lock bun.lock || fail "$f" "no lockfile" ;;
+              pyproject.toml)
+                if grep -qE '^(dependencies[[:space:]]*=|\[tool\.poetry\.dependencies\])' "$f"; then
+                  has_lock "$d" uv.lock poetry.lock requirements.txt || fail "$f" "no uv.lock or poetry.lock"
+                fi ;;
+              build.gradle|build.gradle.kts)
+                if grep -qE 'dependencies[[:space:]]*\{' "$f" && [ ! -f "$d/gradle.lockfile" ]; then
+                  fail "$f" "no gradle.lockfile (enable Gradle dependency locking)"
+                fi ;;
+              requirements*.txt)
+                if grep -vE '^[[:space:]]*($|#|-)' "$f" | grep -qv '=='; then fail "$f" "unpinned requirement (use name==version)"; fi ;;
+            esac
+          done < <(git ls-files)
+          exit "$bad"
+      - name: Install Trivy (checksum verified)
+        if: success() || failure()
+        run: |
+          f="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$f" "$TRIVY_BASE_URL/v${TRIVY_VERSION}/$f"
+          echo "$TRIVY_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" trivy
+      # As in the plugin, the repository's trivy.yaml and .trivyignore are not used. Accepted risks come only from
+      # .security-exceptions.tsv: <advisory id> TAB <expiry YYYY-MM-DD> TAB <ticket> TAB <reason>.
+      - name: Apply accepted risks
+        if: success() || failure()
+        run: |
+          : > "$RUNNER_TEMP/trivy.yaml"; : > "$RUNNER_TEMP/trivyignore"
+          if [ -f .security-exceptions.tsv ]; then
+            awk -F'\t' -v today="$(date -u +%F)" '
+              $1 ~ /^(CVE|GHSA|PYSEC|OSV|AVD|AWS|AZU|GCP|KSV|DS|GO|RUSTSEC)-[A-Za-z0-9-]+$/ &&
+              $2 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ && $2 >= today && $3 != "" { print $1 }
+            ' .security-exceptions.tsv > "$RUNNER_TEMP/trivyignore"
+          fi
+          echo "accepted risks:"; cat "$RUNNER_TEMP/trivyignore"
+      - name: Dependencies
+        if: success() || failure()
+        run: |
+          "$RUNNER_TEMP/trivy" fs --config "$RUNNER_TEMP/trivy.yaml" --ignorefile "$RUNNER_TEMP/trivyignore" \
+            --skip-version-check --disable-telemetry --scanners vuln --include-dev-deps \
+            --severity MEDIUM,HIGH,CRITICAL --exit-code 1 --skip-dirs '**/node_modules,**/.venv,**/.terraform' .
+      - name: IaC misconfiguration
+        if: success() || failure()
+        run: |
+          "$RUNNER_TEMP/trivy" config --config "$RUNNER_TEMP/trivy.yaml" --ignorefile "$RUNNER_TEMP/trivyignore" \
+            --skip-version-check --disable-telemetry --severity MEDIUM,HIGH,CRITICAL --exit-code 1 \
+            --skip-dirs '**/node_modules,**/.venv,**/.terraform' .
+
+  # Optional. Runs only when the repository variable SONAR_HOST_URL is set; add the secret SONAR_TOKEN as well.
+  # Community Build analyses the main branch only, so pull requests are skipped. EDIT this condition if your
+  # edition supports pull request analysis. Java projects: add your build step before the scan.
+  sonarqube:
+    if: >-
+      vars.SONAR_HOST_URL != '' && github.event_name != 'pull_request' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest      # EDIT: the runner must be able to reach your SonarQube server
+    timeout-minutes: 30
+    env:
+      SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Needs sonar-project.properties (sonar.projectKey, sonar.sources) in your repository.
+      - uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+      - uses: SonarSource/sonarqube-quality-gate-action@7a5fffe8e523c40e0c740b6bc2712ab503e52efa # v1.2.1
+        timeout-minutes: 5
+
+  # One check to require in branch protection.
+  security-gate:
+    if: always()
+    needs: [secrets, sast, dependencies-iac, sonarqube]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All scans passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do case "$r" in success|skipped) ;; *) exit 1 ;; esac; done
