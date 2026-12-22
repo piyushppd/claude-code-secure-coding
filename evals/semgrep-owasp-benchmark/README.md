@@ -50,10 +50,31 @@ The false positives are all in the data-flow categories: command injection 51.8%
 path traversal 53.1%, SQL injection 59.8%, XSS 65.2%, trust boundary 70.5%. Weak crypto, weak hashing, weak random and
 insecure cookies are 100% precise. Full table: [results/results.md](results/results.md).
 
-### Semgrep + AI triage
+### Semgrep + AI triage (300-finding sample, 21 Dec 2026)
 
-Not run yet. The command below fills in the second table in `results/results.md`, writes every verdict with its
-rationale to `results/verdicts.jsonl`, and updates `results/results.json`.
+Claude Opus 5.5, medium effort, `claude-cli` backend, stratified sample of 300 in-scope findings (208 real, 92 false),
+seed 20261221, blinded code. 0 errors; about 5 minutes with 8 workers.
+
+| | Semgrep alone (sample) | After AI triage |
+|---|---|---|
+| Precision | 69.3% (64–74) | **98.1%** (95–99) |
+| Real findings kept (triage recall) | 208 of 208 | **208 of 208** (100%, CI 98–100) |
+| False positives removed | – | **88 of 92** (95.7%, CI 89–98) |
+| End-to-end recall | 88.2% | 88.2% (estimated) |
+
+| Ground truth \ verdict | true_positive | false_positive | uncertain |
+|---|---|---|---|
+| Real (208) | 192 | 0 | 16 |
+| False (92) | 0 | 88 | 4 |
+
+No verdict was wrong. The 20 uncertain findings are kept for a person; all of them depend on a helper class the model could
+not see (`ThingFactory`, `SeparateClassRequest`), which is the one-file-context limit below. Every false-positive verdict
+was high confidence, so all three dismissal thresholds give the same result. Every verdict and rationale:
+[results/verdicts.jsonl](results/verdicts.jsonl).
+
+**Read with care:** in 4 rationales (all on false findings, all answered uncertain) the model said the code resembles the
+OWASP Benchmark despite the blinding, so recognition of the public test suite may have helped elsewhere without being
+stated. Expect lower numbers on real repositories. Triage only filters what Semgrep reports, so it cannot raise recall.
 
 ## Reproduce
 
@@ -76,7 +97,9 @@ Needs `git` and `uv`; the `claude-cli` backend also needs Claude Code signed in.
 - **Synthetic code.** Benchmark cases are short, single-servlet and Java-only. They measure reasoning about data flow,
   not repository-scale triage.
 - **Contamination.** The Benchmark is public. Blinding removes the names a model could look up, but cannot rule out
-  that the code patterns themselves were seen in training.
+  that the code patterns themselves were seen in training; 4 of 300 rationales say so explicitly.
+- **Triage, not fixing.** This measures whether the verdicts are right, not whether Claude's fixes for the real findings
+  are correct. A fix eval (patch, rescan, run tests) is the next step.
 - **gitleaks and SonarQube** are not measured yet: there is no public labelled set for them. The same scorer can take
   any SARIF plus a labels file once we have labelled samples.
 
