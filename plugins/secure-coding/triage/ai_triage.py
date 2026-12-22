@@ -87,6 +87,7 @@ class Finding:
     start_col: int | None = None
     end_col: int | None = None
     sensitive: bool = False
+    historic: bool = False
     rule_text: str = ""
     tags: list = field(default_factory=list)
 
@@ -118,6 +119,7 @@ def iter_findings(log: dict):
                 start_line=sl, end_line=int(reg.get("endLine") or sl),
                 start_col=reg.get("startColumn"), end_col=reg.get("endColumn"),
                 sensitive=bool((res.get("properties") or {}).get("sensitiveRegion")),
+                historic=bool((res.get("properties") or {}).get("commit")),
                 rule_text=rule_text,
                 tags=list((rule.get("properties") or {}).get("tags") or []),
             )
@@ -130,39 +132,51 @@ def resolve_path(src_root: str, uri: str) -> str:
     return u if os.path.isabs(u) else os.path.join(src_root, u)
 
 
-def mask_secret(lines: list, f: Finding) -> list:
-    """Mask the flagged span (and every other occurrence of it) on a sensitive finding."""
+def flagged_secrets(lines: list, f: Finding) -> set:
+    """The strings to mask for a sensitive finding, read from the unmasked source lines."""
+    secrets: set = set()
     if not f.sensitive or not f.start_line or f.start_line > len(lines):
-        return lines
-    out = list(lines)
-    secrets = set()
-    for ln in range(f.start_line, min(f.end_line, len(lines)) + 1):
-        text = lines[ln - 1]
+        return secrets
+    for text in lines[f.start_line - 1:f.end_line]:
         if f.start_col and f.end_col and f.start_line == f.end_line:
-            s = text[f.start_col - 1:f.end_col - 1]
+            text = text[f.start_col - 1:f.end_col - 1]
+            secrets.add(text.strip())
         else:
             # No usable columns: mask every long token on the flagged lines.
-            s = None
-            for tok in re.findall(r"[A-Za-z0-9+/=_\-\.]{12,}", text):
-                secrets.add(tok)
-        if s and len(s.strip()) >= 4:
-            secrets.add(s.strip())
+            secrets.update(re.findall(r"[A-Za-z0-9+/=_\-\.]{12,}", text))
+        # A Semgrep span is the whole statement, so mask the strings inside it too, wherever else they appear.
+        secrets.update(m.group(2) for m in re.finditer(r"""(["'`])(.{4,}?)\1""", text))
+    return {s for s in secrets if len(s.strip()) >= 4}
+
+
+def mask_secrets(lines: list, secrets: set) -> list:
+    out = list(lines)
     for i, text in enumerate(out):
         for s in sorted(secrets, key=len, reverse=True):
-            if s in text:
-                text = text.replace(s, s[:4] + "****" if len(s) > 12 else "****")
+            text = text.replace(s, s[:4] + "****" if len(s) > 12 else "****")
         out[i] = text
     return out
 
 
-def build_context(src_root: str, f: Finding, uri_alias: str | None = None) -> str:
+def sensitive_by_file(findings: list) -> dict:
+    """Sensitive findings per file, so a secret is also masked when another finding in that file is sent.
+    Findings from git history are left out: their line numbers are from an old version of the file."""
+    out: dict = {}
+    for f in findings:
+        if f.sensitive and not f.historic:
+            out.setdefault(os.path.normpath(f.uri), []).append(f)
+    return out
+
+
+def build_context(src_root: str, f: Finding, uri_alias: str | None = None, others: list | None = None) -> str:
+    """Numbered source around the finding, with secrets masked for it and for `others` (findings in the same file)."""
     path = resolve_path(src_root, f.uri)
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             lines = fh.read().splitlines()
     except OSError:
         return f"(source not available: {uri_alias or f.uri})"
-    lines = mask_secret(lines, f)
+    lines = mask_secrets(lines, set().union(*(flagged_secrets(lines, x) for x in [f, *(others or [])])))
     if len(lines) <= WHOLE_FILE_MAX_LINES or not f.start_line:
         lo, hi = 1, len(lines)
     else:
@@ -280,12 +294,14 @@ def triage(log: dict, src_root: str, backend, model: str, workers: int = 4, cach
                     row = json.loads(line)
                     cache[row["key"]] = row["verdict"]
     lock = threading.Lock()
-    findings = [f for f in iter_findings(log) if only is None or (f.run, f.index) in only]
+    every = list(iter_findings(log))
+    secrets = sensitive_by_file(every)
+    findings = [f for f in every if only is None or (f.run, f.index) in only]
     results: dict = {}
     todo = []
     for f in findings:
         alias = uri_alias(f.uri) if uri_alias else None
-        prompt = build_prompt(f, build_context(src_root, f, alias), alias)
+        prompt = build_prompt(f, build_context(src_root, f, alias, secrets.get(os.path.normpath(f.uri))), alias)
         key = cache_key(model, prompt)
         if key in cache:
             results[(f.run, f.index)] = cache[key]

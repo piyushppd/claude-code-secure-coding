@@ -5,14 +5,16 @@
 """Normalise scanner output into one SARIF 2.1.0 log, so one AI triage step can handle any scanner.
 
 Inputs (any mix, repeat --input):
+  * Semgrep JSON (the plugin's default, .security-audit/semgrep.json).
   * SARIF from any tool (semgrep --sarif, gitleaks --report-format sarif, ...): runs are copied as they are.
   * gitleaks JSON (the plugin's default, .security-audit/gitleaks-*.json).
   * SonarQube /api/issues/search and /api/hotspots/search JSON (.security-audit/sonarqube-*.json).
 
---audit-dir DIR picks up every file the plugin's audit leaves in DIR (default .security-audit) plus any *.sarif there.
+--audit-dir DIR picks up every file the plugin's audit leaves in DIR (default .security-audit) plus any *.sarif there. A semgrep.sarif is
+skipped when the audit's own semgrep.json is present, so the same finding is not triaged (and paid for) twice.
 
-Secrets are never copied: gitleaks findings keep only the rule, location and a fingerprint, and are marked
-`properties.sensitiveRegion = true` so the triage step masks the flagged span before anything leaves the machine.
+Secrets are never copied: findings from gitleaks, and from Semgrep rules for hardcoded credentials, keep only the
+rule and location (plus gitleaks' fingerprint), and are marked `properties.sensitiveRegion = true` so the triage step masks the flagged span before anything leaves the machine.
 Standard library only.
 """
 from __future__ import annotations
@@ -21,11 +23,16 @@ import argparse
 import glob
 import json
 import os
+import re
 import sys
 
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 SONAR_LEVEL = {"BLOCKER": "error", "CRITICAL": "error", "MAJOR": "warning", "MINOR": "note", "INFO": "note"}
 HOTSPOT_LEVEL = {"HIGH": "error", "MEDIUM": "warning", "LOW": "note"}
+SEMGREP_LEVEL = {"CRITICAL": "error", "ERROR": "error", "HIGH": "error", "WARNING": "warning", "MEDIUM": "warning"}
+# Semgrep rules that match a credential: by CWE (hardcoded password, key or credentials) or by rule id.
+SECRET_CWE = re.compile(r"CWE-(259|321|798)\b", re.I)
+SECRET_RULE = re.compile(r"(^|\.)secrets?\.|hard-?_?coded.*(secret|passw|credential|token|key)", re.I)
 
 
 def _location(uri: str, start_line: int | None, end_line: int | None = None,
@@ -52,6 +59,11 @@ def _run(tool: str, rules: dict, results: list, version: str | None = None) -> d
     return {"tool": {"driver": driver}, "results": results}
 
 
+def _gitleaks_path(path: str) -> str:
+    # The full audit scans a temporary copy that is gone by now: point at the real file instead.
+    return path.split("/.security-audit/snapshot/", 1)[-1]
+
+
 def from_gitleaks_json(data: list) -> dict:
     rules: dict = {}
     results = []
@@ -67,7 +79,7 @@ def from_gitleaks_json(data: list) -> dict:
             "ruleId": rid,
             "level": "error",
             "message": {"text": f"Possible hardcoded secret ({f.get('Description') or rid})."},
-            "locations": [_location(f.get("File") or "", f.get("StartLine"), f.get("EndLine"),
+            "locations": [_location(_gitleaks_path(f.get("File") or ""), f.get("StartLine"), f.get("EndLine"),
                                     f.get("StartColumn"), f.get("EndColumn"))],
             "properties": props,
         }
@@ -124,6 +136,46 @@ def from_sonar_hotspots(data: dict) -> dict:
     return _run("SonarQube", rules, results)
 
 
+def _as_list(v) -> list:
+    return v if isinstance(v, list) else [v] if v else []
+
+
+def is_semgrep_json(data) -> bool:
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        return False
+    # Bandit's JSON also has "results" and "errors", so look for what only Semgrep writes.
+    return "check_id" in data["results"][0] if data["results"] else "paths" in data
+
+
+def from_semgrep_json(data: dict) -> dict:
+    """Semgrep leaves findings with a nosemgrep comment out of its JSON, so they are not triaged again."""
+    rules: dict = {}
+    results = []
+    for r in data["results"]:
+        rid = r.get("check_id") or "semgrep"
+        extra = r.get("extra") or {}
+        meta = extra.get("metadata") or {}
+        cwes = [str(c) for c in _as_list(meta.get("cwe"))]
+        tags = cwes + [f"OWASP-{o}" for o in _as_list(meta.get("owasp"))] + _as_list(meta.get("category"))
+        rules.setdefault(rid, {"properties": {"tags": tags}})
+        props = {"scanner": "semgrep"}
+        message = extra.get("message") or rid
+        if SECRET_RULE.search(rid) or any(SECRET_CWE.search(c) for c in cwes):
+            # Semgrep writes matched code into the message, which here can be the secret itself.
+            props["sensitiveRegion"] = True
+            message = f"Possible hardcoded secret ({rid})."
+        start, end = r.get("start") or {}, r.get("end") or {}
+        results.append({
+            "ruleId": rid,
+            "level": SEMGREP_LEVEL.get(extra.get("severity") or "", "note"),
+            "message": {"text": message},
+            "locations": [_location(r.get("path") or "", start.get("line"), end.get("line"),
+                                    start.get("col"), end.get("col"))],
+            "properties": props,
+        })
+    return _run("Semgrep", rules, results, data.get("version"))
+
+
 def _tag_sarif_runs(log: dict) -> list:
     runs = []
     for run in log.get("runs") or []:
@@ -153,19 +205,30 @@ def convert(path: str) -> list:
         return _tag_sarif_runs(data)
     if isinstance(data, list) and (not data or "RuleID" in data[0]):
         return [from_gitleaks_json(data)]
+    if is_semgrep_json(data):
+        failed = [e for e in data.get("errors") or [] if isinstance(e, dict) and e.get("level") == "error"]
+        if failed:
+            print(f"warning: {path}: Semgrep reported {len(failed)} error(s), so its findings may be incomplete",
+                  file=sys.stderr)
+        return [from_semgrep_json(data)]
     if isinstance(data, dict) and "issues" in data:
         return [from_sonar_issues(data)]
     if isinstance(data, dict) and "hotspots" in data:
         return [from_sonar_hotspots(data)]
-    raise ValueError(f"{path}: unrecognised format (expected SARIF, gitleaks JSON or SonarQube JSON)")
+    raise ValueError(f"{path}: unrecognised format (expected SARIF, or gitleaks, Semgrep or SonarQube JSON)")
 
 
 def audit_dir_inputs(d: str) -> list:
-    pats = ["gitleaks-*.json", "sonarqube-issues.json", "sonarqube-hotspots.json", "*.sarif"]
+    pats = ["gitleaks-*.json", "semgrep.json", "sonarqube-issues.json", "sonarqube-hotspots.json", "*.sarif"]
     out = []
     for p in pats:
         out += sorted(glob.glob(os.path.join(d, p)))
-    return [p for p in out if not p.endswith("findings.sarif") and not p.endswith("triaged.sarif")]
+    skip = {"findings.sarif", "triaged.sarif"}  # this tool's and ai_triage.py's own output
+    names = {os.path.basename(p) for p in out}
+    if {"semgrep.json", "semgrep.sarif"} <= names:
+        skip.add("semgrep.sarif")
+        print("note: semgrep.sarif skipped; using the audit's own semgrep.json", file=sys.stderr)
+    return [p for p in out if os.path.basename(p) not in skip]
 
 
 def normalize(paths: list) -> dict:

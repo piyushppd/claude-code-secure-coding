@@ -1,5 +1,7 @@
 """Offline tests for the SARIF normaliser, the AI triage plumbing and the eval scoring. Standard library only:
 the model is replaced by a fake backend. Run: python3 -m unittest discover -s tests -p 'test_*.py'"""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -21,6 +23,11 @@ def write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
+
+
+def sg_result(rule, line, end, severity, message, cwe=None):
+    return {"check_id": rule, "path": "app.py", "start": {"line": line, "col": 1}, "end": {"line": end, "col": 60},
+            "extra": {"severity": severity, "message": message, "metadata": {"cwe": cwe} if cwe else {}}}
 
 
 class NormalizeTests(unittest.TestCase):
@@ -60,6 +67,68 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(sorted(uris), ["src/A.java", "src/B.java"])
         levels = sorted(r["results"][0]["level"] for r in log["runs"])
         self.assertEqual(levels, ["error", "warning"])
+
+    def semgrep(self, *results, **top):
+        p = os.path.join(self.d, "semgrep.json")
+        write(p, json.dumps({"version": "1.190.0", "results": list(results), "errors": [], "paths": {}, **top}))
+        return p
+
+    def test_semgrep_json_from_the_audit_is_triaged(self):
+        self.semgrep(sg_result("a.b.shell-true", 2, 3, "ERROR", "shell=True", ["CWE-78: OS Command Injection"]),
+                     sg_result("a.b.note", 5, 5, "INFO", "fyi"))
+        log = norm.normalize(norm.audit_dir_inputs(self.d))
+        found = list(ai_triage.iter_findings(log))
+        self.assertEqual([(f.tool, f.rule_id, f.uri, f.start_line, f.end_line) for f in found],
+                         [("Semgrep", "a.b.shell-true", "app.py", 2, 3), ("Semgrep", "a.b.note", "app.py", 5, 5)])
+        self.assertIn("weakness: CWE-78: OS Command Injection", ai_triage.build_prompt(found[0], ""))
+        self.assertEqual([r["level"] for r in log["runs"][0]["results"]], ["error", "note"])
+        self.assertFalse(found[0].sensitive)
+
+    def test_semgrep_secret_never_reaches_the_prompt(self):
+        short = "hunter" + "2"
+        for rid, cwe, secret in (("x.pw", "CWE-798: Use of Hard-coded Credentials", FAKE_KEY),
+                                 ("generic.secrets.security.key", None, short)):
+            with self.subTest(rid):
+                write(os.path.join(self.d, "app.py"), f'password = "{secret}"\nprint("x")\nlogin({secret!r})\n')
+                for end in (1, 2):  # one-line and multi-line spans
+                    log = norm.normalize([self.semgrep(sg_result(rid, 1, end, "ERROR", "found " + secret, cwe))])
+                    self.assertNotIn(secret, json.dumps(log))
+                    f = next(ai_triage.iter_findings(log))
+                    self.assertNotIn(secret, ai_triage.build_prompt(f, ai_triage.build_context(self.d, f)))
+
+    def test_secret_is_masked_in_other_findings_of_the_file(self):
+        write(os.path.join(self.d, "app.py"), f'run(x, shell=True)\nkey = "{FAKE_KEY}"\n')
+        gl = os.path.join(self.d, "gitleaks-tree.json")
+        write(gl, json.dumps([{"RuleID": "aws", "File": "/repo/.security-audit/snapshot/app.py", "StartLine": 2,
+                               "EndLine": 2, "StartColumn": 8, "EndColumn": 8 + len(FAKE_KEY)}]))
+        log = norm.normalize([gl, self.semgrep(sg_result("shell-true", 1, 1, "ERROR", "shell=True"))])
+        fb = FakeBackend({"verdict": "uncertain", "confidence": "low", "rationale": "r"})
+        ai_triage.triage(log, self.d, fb, "m", workers=1, progress=False)
+        self.assertEqual(len(fb.prompts), 2)
+        for prompt in fb.prompts:  # both prompts read the real file, and neither carries the key
+            self.assertIn("run(x, shell=True)", prompt)
+            self.assertNotIn(FAKE_KEY, prompt)
+
+    def test_semgrep_sarif_export_is_not_counted_twice(self):
+        self.semgrep(sg_result("r", 1, 1, "ERROR", "m"))
+        write(os.path.join(self.d, "semgrep.sarif"), json.dumps({"version": "2.1.0", "runs": []}))
+        write(os.path.join(self.d, "codeql.sarif"), json.dumps({"version": "2.1.0", "runs": []}))
+        names = [os.path.basename(p) for p in norm.audit_dir_inputs(self.d)]
+        self.assertEqual(names, ["semgrep.json", "codeql.sarif"])
+
+    def test_semgrep_empty_or_failed_scan(self):
+        self.assertEqual(norm.normalize([self.semgrep()])["runs"][0]["results"], [])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            norm.normalize([self.semgrep(errors=[{"level": "error", "message": "bad config"}])])
+        self.assertIn("may be incomplete", err.getvalue())
+
+    def test_bandit_json_is_not_taken_for_semgrep(self):
+        p = os.path.join(self.d, "bandit.json")
+        for results in ([], [{"test_id": "B602", "filename": "app.py"}]):
+            write(p, json.dumps({"errors": [], "metrics": {}, "results": results}))
+            with self.assertRaises(ValueError):
+                norm.normalize([p])
 
     def test_unknown_format_rejected(self):
         p = os.path.join(self.d, "x.json")
