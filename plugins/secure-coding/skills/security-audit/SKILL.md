@@ -70,9 +70,8 @@ uv run "${CLAUDE_SKILL_DIR}/../../triage/ai_triage.py" .security-audit/findings.
   -o .security-audit/triaged.sarif --summary .security-audit/ai-triage.md --cache .security-audit/ai-triage-cache.jsonl
 ```
 
-To include Semgrep, export its findings as SARIF first, with the same rules as the audit (`SEMGREP_RULES`, default
-`p/owasp-top-ten`): `semgrep scan --metrics=off --sarif -o .security-audit/semgrep.sarif --config <rules> .`
-The audit's own `semgrep.json` is not read by the normaliser, which picks up any `*.sarif` in `.security-audit/`.
+This covers the audit's gitleaks, Semgrep and SonarQube findings; do not run Semgrep again for it. SARIF files from
+other tools are picked up when they are in `.security-audit/`.
 
 Use `--backend api` when an Anthropic API key is set
 instead of a Claude Code sign-in. Treat the triage as advice: an AI "false positive" is a suppression `underReview`,

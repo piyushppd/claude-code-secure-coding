@@ -167,14 +167,14 @@ uv run $T/ai_triage.py .security-audit/findings.sarif --backend claude-cli \
   -o .security-audit/triaged.sarif --summary .security-audit/ai-triage.md
 ```
 
-- **One format.** `sarif_normalize.py` reads gitleaks JSON, SonarQube issues and hotspots JSON, and any SARIF file
-  (Semgrep, gitleaks, CodeQL, ...), and writes one SARIF 2.1.0 log. Standard library only. The audit's own Semgrep step
-  saves JSON, which it does not read; to triage Semgrep findings, first export them with
-  `semgrep scan --metrics=off --sarif -o .security-audit/semgrep.sarif --config <rules> .`
+- **One format.** `sarif_normalize.py` reads what the audit saves (gitleaks, Semgrep and SonarQube JSON) and any
+  SARIF file you add to `.security-audit/` (CodeQL, ...), and writes one SARIF 2.1.0 log. Standard library only. When
+  Semgrep is installed, its findings from the audit go to triage with no extra step.
 - **Backends.** `claude-cli` uses your Claude Code sign-in through `claude -p` (no tools, hooks off, empty working
   folder). `api` uses the Anthropic API (`ant auth login` or `ANTHROPIC_API_KEY`). Default model `claude-opus-5-5`.
 - **What leaves your Mac.** The rule, its message and numbered source lines around the finding (the whole file when it
-  is under 300 lines). Secret spans flagged by gitleaks are masked first, and secrets are never copied into the SARIF.
+  is under 300 lines). Secret spans flagged by gitleaks or by the audit's Semgrep rules for
+  hardcoded credentials are masked first, also when another finding in the same file is sent, and secrets are never copied into the SARIF.
   Do not run it on code your organisation does not allow to be sent to Claude.
 - **Advice, not a gate.** Each result gets `properties.aiTriage` (verdict, confidence, rationale, model). A false
   positive at or above `--dismiss-min-confidence` (default `medium`) becomes a SARIF suppression with status

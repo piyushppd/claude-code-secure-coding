@@ -181,6 +181,8 @@ has "semgrep: metrics off" '--metrics=off' "$SG_DIR/argv"; has "semgrep: default
 has "semgrep: SEMGREP_RULES used" '--config rules/local.yml --config p/secrets' "$SG_DIR/argv"
 echo "$SG_BAD" > "$SG_DIR/out.json"; audit full; ok "semgrep: ERROR result fails" 1 "$RC"
 has "semgrep: finding row, message on one line" '\| High \| semgrep \| app.py \| 3 \| python.lang.security.audit.subprocess-shell-true: shell=True is dangerous' "$REP"
+python3 "$BIN/../triage/sarif_normalize.py" --audit-dir .security-audit -o "$T/findings.sarif" 2>/dev/null
+ok "semgrep: audit findings reach AI triage" "Semgrep app.py 3" "$(jq -r '.runs[]|select((.results|length)>0)|"\(.tool.driver.name) \(.results[0].locations[0].physicalLocation|"\(.artifactLocation.uri) \(.region.startLine)")"' "$T/findings.sarif")"
 echo "$SG_INFO" > "$SG_DIR/out.json"; audit full; ok "semgrep: INFO is listed, not failed" 0 "$RC"; has "semgrep: INFO row" '\| Low \| semgrep' "$REP"
 rm "$SG_DIR/out.json"; echo 7 > "$SG_DIR/rc"; audit full; ok "semgrep: error is BLOCKED" 2 "$RC"
 : > "$SG_DIR/argv"; echo 'y=2' >> app.py; audit changed; ok "semgrep: never runs in the gate scopes" 0 "$(wc -l < "$SG_DIR/argv" | tr -d ' ')"
