@@ -83,6 +83,33 @@ Also commit your lockfiles, and add CODEOWNERS entries for `.security-exceptions
 Put it in your shell profile or keychain as `NVD_API_KEY`, never in a file in the repo. The first database download
 takes a while; run `/secure-coding:security-audit` once before relying on the commit gate.
 
+## Pipeline: GitHub Actions template
+
+[`templates/github-actions/security-scan.yml`](templates/github-actions/security-scan.yml) runs the same kinds of checks
+in CI, so commits that never went through Claude Code are covered too. Each project takes its own copy.
+
+1. Copy it to `.github/workflows/security-scan.yml`, along with `.security-exceptions.tsv` if the project accepts risks.
+2. Search for `EDIT`: default branch, schedule, runner, Semgrep rules and, if needed, mirrors.
+3. Optional SonarQube: set the variable `SONAR_HOST_URL` and the secret `SONAR_TOKEN`, and add `sonar-project.properties`.
+4. In branch protection, require the `security-gate` check and code owner review. Add CODEOWNERS entries for
+   `.github/workflows/`, `.security-exceptions.tsv`, `.gitleaks.toml`, `.gitleaksignore` and `.semgrepignore`,
+   because a pull request can change what its own scan does.
+
+| Job | Fails on |
+|---|---|
+| `secrets` | Any gitleaks finding in the current files or the new commits |
+| `sast` | Semgrep ERROR or WARNING results, or Semgrep being unable to run |
+| `dependencies-iac` | A missing lockfile, or a MEDIUM or higher Trivy advisory or misconfiguration not accepted in `.security-exceptions.tsv` |
+| `sonarqube` (optional, default branch only) | A failed quality gate |
+
+**Differences from the plugin:** CI uses Trivy for every dependency ecosystem, not pip-audit, npm audit or OWASP
+Dependency-Check, so results can differ. It does not run Bandit, Ruff, ESLint or SpotBugs, and it runs Semgrep on every
+pull request.
+
+**Network:** tools, rules and Trivy's databases are downloaded on each run. If your runners cannot reach the public
+sources (common in government environments), mirror them, set the variables at the top of the file, and point
+`SEMGREP_RULES` at rule files in the repository.
+
 ## Daily use
 
 - Work as usual. Claude follows the standards; when it finishes a task, changed files are scanned and Claude fixes findings.
