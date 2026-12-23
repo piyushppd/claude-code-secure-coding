@@ -3,14 +3,14 @@
   "owner": { "name": "piyushppd" },
   "metadata": {
     "description": "Secure-coding guardrails for Claude Code (macOS)",
-    "version": "1.3.0"
+    "version": "1.4.0"
   },
   "plugins": [
     {
       "name": "secure-coding",
       "source": "./plugins/secure-coding",
-      "description": "Secure coding standards, Stop-hook scan, git-commit security gate and /secure-coding:security-audit skill (macOS).",
-      "version": "1.3.0",
+      "description": "Secure coding standards, Stop-hook scan, git-commit security gate and the /secure-coding:security-audit and /secure-coding:security-architecture skills (macOS).",
+      "version": "1.4.0",
       "category": "security"
     }
   ]

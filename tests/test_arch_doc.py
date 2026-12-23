@@ -1,0 +1,288 @@
+"""Offline tests for the security architecture helper: inventory, draw.io reading, the document check and the baseline."""
+import base64
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.parse
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "plugins/secure-coding/architecture"))
+import arch_doc  # noqa: E402
+
+TEMPLATE = Path(arch_doc.TEMPLATE).read_text(encoding="utf-8")
+DOC = "docs/security-architecture.md"
+MODEL = "docs/security-architecture.model.json"
+GRAPH = ('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+         '<mxCell id="z" value="Private zone" vertex="1" parent="1"/>'
+         '<mxCell id="a" value="&lt;b&gt;Web&lt;/b&gt;&lt;br&gt;app" vertex="1" parent="1"/>'
+         '<object id="b" label="Database"><mxCell vertex="1" parent="z"/></object>'
+         '<mxCell id="e" edge="1" source="a" target="b" parent="1"/>'
+         '<mxCell id="t" value="TLS 5432" vertex="1" parent="e"/></root></mxGraphModel>')
+
+
+def item(kind, name, source="`main.tf:1`", **fields):
+    return {"type": kind, "id": name, "name": name, "source": source, **fields}
+
+
+BEFORE = [item("component", "web", zone="public"), item("component", "db", zone="private"),
+          item("component", "batch"), item("flow", "web-db", **{"from": "web", "to": "db", "protocol": "TLS"})]
+NOW = [item("component", "web", zone="Public", technology="nginx"), item("component", "db", zone="public"),
+       item("service", "mail"), item("flow", "web-db", **{"from": "web", "to": "db", "protocol": "tls"})]
+
+
+class ArchDocTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name, "repo")
+        self.root.mkdir()
+        self.write("main.tf", 'resource "a" "b" {}\n\nx = 1\n')
+        self.write("README.md", "# App\n")
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text if isinstance(text, str) else json.dumps(text), encoding="utf-8")
+        return str(path)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self):
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "x")
+        return self.git("rev-parse", "--short", "HEAD")
+
+    def run_tool(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = arch_doc.main(["--root", str(self.root), *args])
+        return code, out.getvalue()
+
+    # --- inventory
+    def test_inventory_sorts_sources_and_hides_secrets(self):
+        self.write("docs/overview.drawio", GRAPH)
+        self.write("docs/design.docx", "x")
+        self.write("ops/rules.yml", "groups:\n- name: a\n")
+        self.write("k8s/app.yaml", "apiVersion: v1\nkind: Pod\n")
+        self.write("node_modules/x/README.md", "x")
+        self.write(DOC, "old output")
+        for secret in (".env", "certs/server.key", "secrets/README.md", "terraform.tfstate"):
+            self.write(secret, "x")
+        code, out = self.run_tool("inventory")
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"Diagrams: 1\n- docs/overview.drawio  \[read with")
+        self.assertRegex(out, r"Observability: 1\n- ops/rules.yml")
+        self.assertRegex(out, r"README files: 1\n- README.md")
+        self.assertRegex(out, r"Infrastructure: 2\n- main.tf\n- k8s/app.yaml")
+        self.assertRegex(out, r"Design documents: 1\n- docs/design.docx  \[cannot be read")
+        self.assertIn("secrets: 4 file(s)", out)
+        for hidden in ("server.key", ".env", "tfstate", "node_modules", DOC):
+            self.assertNotIn(hidden, out)
+
+    def test_inventory_does_not_follow_links_out_of_the_repository(self):
+        outside = self.root.parent / "outside.md"
+        outside.write_text("x")
+        os.symlink(outside, self.root / "README-link.md")
+        self.assertNotIn("README-link", self.run_tool("inventory")[1])
+
+    # --- diagram
+    def test_diagram_plain_compressed_and_svg(self):
+        deflate = zlib.compressobj(9, zlib.DEFLATED, -15)
+        packed = base64.b64encode(deflate.compress(urllib.parse.quote(GRAPH).encode()) + deflate.flush()).decode()
+        plain = f'<mxfile><diagram name="Main">{GRAPH}</diagram></mxfile>'
+        escaped = plain.replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;")
+        for text in (plain, f'<mxfile><diagram name="Main">{packed}</diagram></mxfile>',
+                     '<!DOCTYPE svg PUBLIC "x" "y"><svg xmlns="http://www.w3.org/2000/svg" content="' + escaped + '"/>'):
+            code, out = self.run_tool("diagram", self.write("d.drawio", text))
+            self.assertEqual(code, 0, out)
+            self.assertIn("- Web app\n", out)
+            self.assertIn("- Database  [inside: Private zone]", out)
+            self.assertIn("- Web app -> Database: TLS 5432", out)
+
+    def test_diagram_rejects_entities_and_junk(self):
+        for text in ('<!DOCTYPE x [<!ENTITY a "b">]><mxfile/>', "not xml", "<mxfile/>",
+                     "<mxfile><diagram>!!!!</diagram></mxfile>"):
+            self.assertEqual(self.run_tool("diagram", self.write("d.drawio", text))[0], 2, text)
+
+    # --- check
+    def document(self, rows=None, delta=()):
+        """The template filled in: every control Unknown, except those in `rows` {id: (status, how, evidence, action)}."""
+        lines, skip = [], False
+        for line in TEMPLATE.splitlines():
+            skip = skip or line.startswith("<!-- guide:")
+            if not skip:
+                cells = arch_doc.split_row(line) if line.startswith("|") else []
+                if cells and arch_doc.CONTROL_ID.match(cells[0]):
+                    values = (rows or {}).get(cells[0], ("Unknown", "Not in the sources.", "-", "Ask the owner"))
+                    line = "| " + " | ".join([cells[0], cells[1], *values]) + " |"
+                elif line.startswith("| <<type:id>>"):
+                    line = "\n".join("| " + " | ".join(r) + " |" for r in delta)
+                lines.append(arch_doc.re.sub(r"<<[^<>]+>>", "text", line))
+            skip = skip and "-->" not in line
+        return self.write(DOC, "\n".join(lines) + "\n")
+
+    def check(self, *args, **kwargs):
+        return self.run_tool("check", self.document(*args, **kwargs))
+
+    def test_template_itself_is_not_a_finished_document(self):
+        code, out = self.run_tool("check", self.write(DOC, TEMPLATE))
+        self.assertEqual(code, 1)
+        self.assertIn("not filled", out)
+        self.assertIn("guide comment not removed", out)
+
+    def test_complete_document_passes(self):
+        code, out = self.check({"DP-1": ("Implemented", "Region is set.", "`main.tf:1-3`", "-"),
+                                "DP-2": ("Documented", "Owner says so.", "`user:2026-01-31`", "-"),
+                                "DP-3": ("Not applicable", "No network.", "-", "-")})
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 Implemented, 1 Documented", out)
+
+    def test_unsupported_claims_fail(self):
+        (self.root / ".env").write_text("A=1\n")
+        cases = {
+            ("Implemented", "x", "-", "-"): "cites no valid source",
+            ("Implemented", "x", "`README.md:1`", "-"): "cites only documents",
+            ("Implemented", "x", "`user:2026-01-31`", "-"): "cites only documents",
+            ("Implemented", "x", "`missing.tf:1`", "-"): "is not a file in this repository",
+            ("Implemented", "x", "`main.tf:99`", "-"): "the file has 3 lines",
+            ("Implemented", "x", "`main.tf:2`", "-"): "points at blank lines",
+            ("Implemented", "x", "`../outside.tf`", "-"): "is not a file in this repository",
+            ("Documented", "x", "`" + DOC + "`", "-"): "cites this document itself",
+            ("Documented", "x", "`user:2026-02-31`", "-"): "not a valid date",
+            ("Implemented", "x", "`.env`", "-"): "may hold secrets",
+            ("Compliant", "x", "`main.tf`", "-"): "is not one of",
+            ("Gap", "x", "-", "-"): "needs a next action",
+            ("Unknown", "-", "-", "Ask"): "needs an explanation",
+        }
+        (self.root.parent / "outside.tf").write_text("x\n")
+        for row, message in cases.items():
+            code, out = self.check({"DP-1": row})
+            self.assertEqual(code, 1, row)
+            self.assertIn(message, out)
+
+    def test_removed_or_renamed_parts_fail(self):
+        text = Path(self.document()).read_text()
+        for old, new, message in (("## 7. Network security", "## Network", "section missing: '7. Network security'"),
+                                  ("| NS-1 |", "| NS-99 |", "control row missing: NS-1"),
+                                  ("| Data Residency |", "| Data Location |", "title should be 'Data Residency'"),
+                                  ("## 1. Summary", "(source: `nope.md`)\n## 1. Summary", "`nope.md` is not a file")):
+            self.assertIn(old, text)
+            code, out = self.run_tool("check", self.write(DOC, text.replace(old, new)))
+            self.assertEqual(code, 1)
+            self.assertIn(message, out)
+
+    def test_custom_template(self):
+        template = self.write("template.md", "## Our section\n\n| XY-1 | Our rule | a | b | c | d |\n")
+        doc = self.write(DOC, "## Our section\n\n| XY-1 | Our rule | Gap | None. | - | Add it |\n")
+        self.assertEqual(self.run_tool("check", doc, "--template", template)[0], 0)
+        self.assertEqual(self.run_tool("check", doc)[0], 1)
+
+    # --- baseline and delta
+    def baseline(self):
+        self.write("docs/overview.drawio", GRAPH)
+        self.commit()
+        draft = self.write("../draft.json", {"sources": ["docs/overview.drawio"], "items": BEFORE})
+        return self.run_tool("baseline", draft)
+
+    def delta_rows(self, ref):
+        return [["component:db", "Changed", "private", "public", "Higher: reachable from the internet.", "NS-1", ref, "Pending"],
+                ["component:batch", "Not built yet", "job", "-", "No change until it is built.", "-", "-", "Pending"],
+                ["service:mail", "Added", "-", "mail", "Higher: personal data leaves the system.", "DP-7", ref, "Pending"]]
+
+    def test_baseline_is_recorded_once(self):
+        code, out = self.baseline()
+        self.assertEqual(code, 0, out)
+        record = json.loads((self.root / arch_doc.BASELINE).read_text())
+        self.assertEqual(record["commit"], self.git("rev-parse", "HEAD"))
+        self.assertEqual(len(record["sources"][0]["sha256"]), 64)
+        code, out = self.run_tool("baseline", str(self.root.parent / "draft.json"))
+        self.assertEqual(code, 2)
+        self.assertIn("already exists", out)
+
+    def test_bad_models_are_rejected(self):
+        self.commit()
+        for data in ({"items": BEFORE}, {"sources": ["nope.drawio"], "items": BEFORE},
+                     {"sources": ["README.md"], "items": []},
+                     {"sources": ["README.md"], "items": [BEFORE[0], BEFORE[0]]},
+                     {"sources": ["README.md"], "items": [item("server", "a")]},
+                     {"sources": ["README.md"], "items": [item("flow", "a", **{"from": "x", "to": "y"})]}, []):
+            self.assertEqual(self.run_tool("baseline", self.write("../draft.json", data))[0], 2, data)
+        self.assertFalse((self.root / arch_doc.BASELINE).exists())
+
+    def test_delta_lists_changes_and_commits(self):
+        self.baseline()
+        self.write("main.tf", "changed\n")
+        self.write("app.py", "not an architecture file\n")
+        ref = self.commit()
+        self.write("compose.yaml", "services: {}\n")
+        code, out = self.run_tool("delta", self.write(MODEL, {"items": NOW}))
+        self.assertEqual(code, 0, out)
+        self.assertIn("component:db | changed | db | zone: private -> public", out)
+        self.assertIn("component:batch | missing", out)
+        self.assertIn("service:mail | added", out)
+        # Letter case, and detail that the baseline did not state, are not changes.
+        self.assertNotIn("component:web |", out)
+        self.assertNotIn("flow:web-db |", out)
+        self.assertRegex(out, rf"- main.tf: {ref} \d{{4}}-\d\d-\d\d\n")
+        self.assertIn("- compose.yaml: never committed", out)
+        self.assertNotIn("app.py", out)
+
+    def test_every_change_must_be_explained(self):
+        self.baseline()
+        self.write(MODEL, {"items": NOW})
+        ref = f"2026-01-31, `{self.git('rev-parse', '--short', 'HEAD')}`"
+        code, out = self.check(delta=self.delta_rows(ref))
+        self.assertEqual(code, 0, out)
+        self.assertIn("Changes from the baseline: 3", out)
+        for row, column, value, message in ((0, None, None, "not explained: component:db (changed)"),
+                                            (0, 1, "Added", "change should be Changed"),
+                                            (0, 4, "Fine", "security impact must start with"),
+                                            (0, 6, "2026-01-31, `abcdef1`", "commit `abcdef1` not found"),
+                                            (0, 6, "2026-01-31", "needs a commit"),
+                                            (0, 6, "uncommitted", "needs the date"),
+                                            (0, 7, "-", "needs a decision"),
+                                            (0, 0, "component:web", "does not differ")):
+            rows = self.delta_rows(ref)
+            if column is None:
+                del rows[row]
+            else:
+                rows[row][column] = value
+            code, out = self.check(delta=rows)
+            self.assertEqual(code, 1, message)
+            self.assertIn(message, out)
+
+    def test_current_model_needs_built_evidence(self):
+        self.baseline()
+        ref = "2026-01-31, uncommitted"
+        code, out = self.check(delta=self.delta_rows(ref))
+        self.assertIn("security-architecture.model.json is needed", out)
+        copied = [dict(NOW[0], source="`docs/overview.drawio`")] + NOW[1:]
+        self.write(MODEL, {"items": copied})
+        code, out = self.check(delta=self.delta_rows(ref))
+        self.assertEqual(code, 1)
+        self.assertIn("model component:web: cite the code", out)
+
+    def test_edited_baseline_diagram_is_noted(self):
+        self.baseline()
+        self.write("docs/overview.drawio", GRAPH.replace("Database", "Cache"))
+        out = self.run_tool("delta", self.write(MODEL, {"items": NOW}))[1]
+        self.assertIn("docs/overview.drawio was edited or removed after the baseline", out)
+
+    def test_changes_without_a_baseline_fail(self):
+        code, out = self.check(delta=self.delta_rows("2026-01-31, uncommitted"))
+        self.assertEqual(code, 1)
+        self.assertIn("does not exist", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
