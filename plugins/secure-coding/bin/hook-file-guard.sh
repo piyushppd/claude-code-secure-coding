@@ -7,7 +7,7 @@
 #   * Read / Grep: no .env files, private keys and keystores, Terraform state,
 #     secrets/ folders, or cloud, SSH, Docker and package-registry credentials.
 #   * Edit / Write: no change to the exceptions register, gitleaks, Semgrep or Trivy ignore files,
-#     Claude Code settings or installed plugins (a human approves those).
+#     the recorded architecture baseline, Claude Code settings or installed plugins (a human approves those).
 # Paths are compared in lower case, because macOS file systems usually ignore case.
 # =============================================================================
 set -uo pipefail
@@ -49,6 +49,8 @@ case "$TOOL" in
     case "$B" in
       .security-exceptions.tsv|.gitleaksignore|.gitleaks.toml|.semgrepignore|.trivyignore|.trivyignore.yaml)
         deny "the exceptions register and scanner config are changed by a human reviewer, not the coding agent." ;;
+      architecture-baseline.json)
+        deny "the recorded architecture baseline is replaced by a human, not the coding agent." ;;
     esac
     case "/$P" in
       */.claude/settings.json|*/.claude/settings.local.json|/"$H"/.claude/plugins/*)

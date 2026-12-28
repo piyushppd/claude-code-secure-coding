@@ -1,7 +1,7 @@
 {
   "name": "secure-coding",
-  "version": "1.3.0",
-  "description": "Secure-by-default coding for Claude Code on macOS: loads secure coding standards every session, scans changes when Claude finishes, gates every git commit (gitleaks, dependency audit, SAST) and adds the /secure-coding:security-audit skill.",
+  "version": "1.4.0",
+  "description": "Secure-by-default coding for Claude Code on macOS: loads secure coding standards every session, scans changes when Claude finishes, gates every git commit (gitleaks, dependency audit, SAST) and adds the /secure-coding:security-audit and /secure-coding:security-architecture skills.",
   "author": { "name": "piyushppd" },
   "homepage": "https://github.com/piyushppd/claude-code-secure-coding",
   "repository": "https://github.com/piyushppd/claude-code-secure-coding",

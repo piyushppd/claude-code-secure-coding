@@ -14,8 +14,9 @@ anything is committed.
 | **Scan when Claude finishes** (Stop hook) | Scans what Claude changed: secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit, and Trivy for Go, Rust, .NET, Ruby, PHP, Dart, Swift and Elixir lockfiles), SAST on changed files (Bandit + Ruff, ESLint security rules), and IaC misconfiguration if a Terraform, Dockerfile, Kubernetes/Helm or CloudFormation file changed (Trivy). Findings send Claude back to fix them. |
 | **Commit gate** (PreToolUse hook) | Before any `git commit` by Claude, runs the full gate, including OWASP Dependency-Check and SpotBugs + FindSecBugs for Java. Findings, or a required tool that is missing, **block the commit**. |
 | **Command guard** | Blocks `curl \| sh`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. |
-| **File guard** (PreToolUse hook) | Claude cannot read `.env` files, private keys, Terraform state or cloud, SSH and registry credentials, and cannot edit the exceptions register, gitleaks config, Claude Code settings or installed plugins. It also blocks turning the plugin off from the shell. A plugin cannot ship deny rules, so this hook enforces them wherever the plugin is installed. |
+| **File guard** (PreToolUse hook) | Claude cannot read `.env` files, private keys, Terraform state or cloud, SSH and registry credentials, and cannot edit the exceptions register, gitleaks config, the recorded architecture baseline, Claude Code settings or installed plugins. It also blocks turning the plugin off from the shell. A plugin cannot ship deny rules, so this hook enforces them wherever the plugin is installed. |
 | **`/secure-coding:security-audit`** | Full audit of the repository: fixes what is safe to fix, documents the rest, and writes `SECURITY_AUDIT_REPORT.md`. |
+| **`/secure-coding:security-architecture`** | Writes a security architecture document from the README, architecture diagrams, observability specs and infrastructure code, using a template aligned to the GovTech SSP (IM8 Reform) control families. Each claim cites a source, and changes from the agreed baseline architecture are listed with their security impact. |
 | **AI triage** (optional) | Merges gitleaks, SonarQube, Semgrep or any SARIF output into one SARIF file, then has Claude mark each finding true positive, false positive or uncertain with a rationale. Measured against the OWASP Benchmark: 69.3% → 98.1% precision with no real finding dismissed ([eval](evals/semgrep-owasp-benchmark/README.md)). |
 
 This is the **developer-side layer** of a secure SDLC. It catches issues earlier and more cheaply, but it does not
@@ -128,6 +129,44 @@ committed, it is flagged by every `--history` scan, even after it is removed. Te
 (advisory id, expiry date, ticket, reason). Every advisory in a finding must be listed, and an entry stops working on
 its expiry date. Secrets use `.gitleaks.toml` / `.gitleaksignore`; SAST uses inline suppressions with a
 `[SECURITY-TRADEOFF]` note. Claude cannot edit these files.
+
+## Security architecture document
+
+Run `/secure-coding:security-architecture` in a repository. Claude reads the README files, diagrams (draw.io, Mermaid,
+PlantUML, PNG, SVG, PDF), observability specs, infrastructure code, API definitions and pipeline, asks once for anything
+missing, and writes `docs/security-architecture.md`: overview with trust boundaries, data flows, 110 controls in ten
+sections, key threats, gaps and sources. Needs Python 3.9 or later; no other tools.
+
+- **Evidence, not guesses.** Each control is Implemented, Documented, Partial, Gap, Unknown or Not applicable.
+  *Implemented* must cite code or configuration; a statement in a document is only *Documented*; anything the sources do
+  not say is *Unknown*. A local script checks that every section and control is there and that every cited file and line
+  exists. It cannot tell whether a source supports the statement, so a person must review the draft.
+- **Not a compliance statement.** Control ids and titles come from the public
+  [SSP control catalogue](https://info.standards.tech.gov.sg/control-catalog/) (read Dec 2026). Levels and parameter
+  values depend on your SSP profile: take them from the live site. The document supports a System Security Plan; it does
+  not replace one.
+- **Your own template.** Save it as `docs/security-architecture-template.md` or name it when you run the command. Start
+  from [the built-in one](plugins/secure-coding/architecture/security-architecture-template.md). Keep `## ` headings and
+  six-column control rows, because the check reads them.
+- **What leaves your Mac.** The helper script makes no network calls. Claude reads the files through your normal Claude
+  Code session, so use it only on material your organisation allows in that session. Files that may hold secrets are
+  skipped. The finished document describes your defences and weaknesses: do not put it in a public repository.
+
+### Changes from the original architecture
+
+1. **Record the baseline.** Add the team's diagram or description to the repository and run the command. Claude lists the
+   components, data flows, trust boundaries, cloud and external services and key dependencies it shows. Once you confirm
+   the list, it is saved in `docs/architecture-baseline.json` with the date, the commit and a hash of each diagram.
+2. **Build as usual,** then run the command again whenever you want an update, for example before a release or review.
+   Claude describes the architecture from the code and configuration as they are now
+   (`docs/security-architecture.model.json`), and the script compares the two.
+3. **Read "Delta from baseline".** Each difference gets a row: Added, Changed, Removed or Not built yet; before and after;
+   security impact; related controls; date and commit; and a decision, which stays *Pending* until a person fills it in.
+   The check fails if a difference has no row.
+
+Commit all three files. The file and command guards block the usual ways for Claude to change the recorded baseline; add a
+CODEOWNERS entry for `docs/architecture-baseline.json` so a person also reviews any change to it. When the team approves
+a new architecture, a person deletes that file and runs the command again. The comparison is only as complete as Claude's reading of the code, so check it against what you know has changed.
 
 ## Optional: Semgrep in the full audit
 
@@ -256,12 +295,14 @@ plugins/secure-coding/
   hooks/hooks.json                     SessionStart, PreToolUse (Bash and file tools) and Stop hooks
   bin/                                 security-audit.sh (the scanner) and the hook scripts
   skills/security-audit/SKILL.md       /secure-coding:security-audit
+  skills/security-architecture/SKILL.md  /secure-coding:security-architecture
+  architecture/                        document template and arch_doc.py (sources, draw.io reader, baseline, checks)
   standards/secure-coding-standards.md the standards loaded every session
   triage/                              sarif_normalize.py (any scanner to SARIF) and ai_triage.py (Claude triage)
 evals/semgrep-owasp-benchmark/         precision and recall of Semgrep and of AI triage on the OWASP Benchmark
 managed/managed-settings.json          optional MDM enforcement (macOS)
 templates/                             per-repository files and the Brewfile
-tests/                                 offline tests (CI on macOS and Linux), triage unit tests and the Dependency-Check end-to-end test
+tests/                                 offline tests (CI on macOS and Linux), triage and architecture unit tests and the Dependency-Check end-to-end test
 ```
 
 ## Design choices
@@ -296,6 +337,8 @@ tests/                                 offline tests (CI on macOS and Linux), tr
 - **Trivy 0.77.0 and Semgrep 1.190.0** (Linux, 21 Dec 2026): IaC findings in a Dockerfile and a Kubernetes manifest,
   Go module advisories, a `.trivyignore` that no longer hides findings, and Semgrep with a local rules file. Not yet
   run on a Mac, and the registry ruleset `p/owasp-top-ten` was not reachable from the test machine.
+- **Security architecture document** (Linux, 23 Dec 2026): unit tests, and one walk-through on a small fictional AWS
+  project with a draw.io baseline and planted changes. Not yet run through the installed plugin on a Mac.
 
 ## Roadmap
 

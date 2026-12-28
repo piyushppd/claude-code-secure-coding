@@ -63,6 +63,10 @@ if [[ "$C" =~ (\.security-audit|SECURITY_AUDIT_REPORT\.md|\.security-exceptions\
   check "(${START}(rm|mv|cp|truncate|shred|tee|dd)${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*(\.security-audit|SECURITY_AUDIT_REPORT|security-exceptions|gitleaks|semgrepignore|trivyignore))" \
     "security reports, the exceptions register and scanner config are not changed through the shell. Record findings in SECURITY_AUDIT_REPORT.md with the Edit tool; exceptions are added by a human reviewer."
 fi
+if [[ "$C" =~ architecture-baseline\.json ]]; then
+  check "(${START}(git${S}+)?(rm|mv|cp|truncate|shred|tee|dd)${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*architecture-baseline)" \
+    "the recorded architecture baseline is replaced by a human, not the coding agent."
+fi
 
 # --- 2. Commit gate ----------------------------------------------------------
 # Matches git with any global options (-c, -C, --no-pager ...), an env prefix or a full path. A false match only costs a scan.

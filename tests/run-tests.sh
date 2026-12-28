@@ -243,6 +243,11 @@ deny~gitleaks dir . || true
 deny~trivy config --exit-code 0 .
 deny~echo x > .gitleaks.toml
 deny~echo DS-0002 >> .trivyignore
+deny~rm docs/architecture-baseline.json
+deny~git mv docs/architecture-baseline.json old.json
+deny~echo {} > docs/architecture-baseline.json
+allow~git add docs/architecture-baseline.json
+allow~cat docs/architecture-baseline.json
 deny~claude plugin disable secure-coding@secure-coding-tools
 deny~claude plugin uninstall secure-coding
 deny~echo {} > ~/.claude/settings.json
@@ -302,6 +307,9 @@ allow~Read~src/app.py
 deny~Edit~.gitleaks.toml
 deny~Write~.semgrepignore
 deny~Write~.trivyignore
+deny~Write~docs/architecture-baseline.json
+allow~Read~docs/architecture-baseline.json
+allow~Write~docs/security-architecture.model.json
 deny~Write~.security-exceptions.tsv
 deny~Write~.claude/settings.json
 deny~Edit~/Users/dev/.claude/plugins/cache/x/hooks/hooks.json
