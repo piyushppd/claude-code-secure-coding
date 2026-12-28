@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -217,8 +218,102 @@ class TriageTests(unittest.TestCase):
         self.assertEqual(len(fb.prompts), 1)
 
     def test_invalid_model_output_rejected(self):
-        with self.assertRaises(ValueError):
-            ai_triage._validate({"verdict": "maybe", "confidence": "high", "rationale": ""})
+        for bad in ({"verdict": "maybe"}, {"needs": "Helper.get()"}):
+            with self.assertRaises(ValueError):
+                ai_triage._validate({"verdict": "uncertain", "confidence": "high", "rationale": "", **bad})
+
+    def test_verdict_that_depends_on_unseen_code_becomes_uncertain(self):
+        for verdict in ("true_positive", "false_positive"):
+            v = ai_triage._validate({"verdict": verdict, "confidence": "high", "rationale": "r",
+                                     "needs": ["Helper.getValue():\n  request data or constant?", " "]})
+            self.assertEqual((v["verdict"], v["confidence"], v["leaning"]), ("uncertain", "low", verdict))
+            self.assertEqual(v["needs"], ["Helper.getValue(): request data or constant?"])
+            self.assertFalse(ai_triage.dismisses(v, "low"))
+        v = ai_triage._validate({"verdict": "false_positive", "confidence": "high", "rationale": "r", "needs": []})
+        self.assertEqual(v["verdict"], "false_positive")
+
+    def test_uncertain_is_listed_apart_and_never_dismissed(self):
+        log = sarif_for("a.java", 1)
+        log["runs"][0]["results"].append(json.loads(json.dumps(log["runs"][0]["results"][0])))
+        fp = {"verdict": "false_positive", "confidence": "high", "rationale": "constant", "needs": []}
+        unsure = {"verdict": "uncertain", "confidence": "high", "rationale": "helper", "needs": ["Helper.get() a|b"]}
+        ai_triage.annotate(log, {(0, 0): fp, (0, 1): fp}, "m", "low")
+        verdicts = {(0, 0): fp, (0, 1): unsure}  # second run: the same finding is now uncertain
+        ai_triage.annotate(log, verdicts, "m", "low")
+        first, second = log["runs"][0]["results"]
+        self.assertEqual(len(first["suppressions"]), 1)
+        self.assertNotIn("suppressions", second)
+        self.assertTrue(second["properties"]["aiTriage"]["needsHumanReview"])
+        self.assertEqual(second["properties"]["aiTriage"]["needs"], ["Helper.get() a|b"])
+        review, decided = ai_triage.summary_md(log, verdicts, "low").split("## Decided")
+        self.assertIn("## Needs human review (uncertain)", review)
+        self.assertIn("Helper.get() a\\|b", review)
+        self.assertNotIn("uncertain", decided)
+        self.assertNotIn("dismiss (needs human OK)", review)
+
+
+class HelperTests(unittest.TestCase):
+    """--with-helpers: which same-repository files go into the prompt."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+
+    def repo(self, files, untracked=()):
+        for name, text in files.items():
+            write(os.path.join(self.d, name), text)
+        subprocess.run(["git", "init", "-q"], cwd=self.d, check=True)
+        subprocess.run(["git", "add", "--", *[f for f in files if f not in untracked]], cwd=self.d, check=True)
+
+    def prompt(self, log, with_helpers=True):
+        fb = FakeBackend({"verdict": "uncertain", "confidence": "low", "rationale": "r", "needs": []})
+        ai_triage.triage(log, self.d, fb, "m", workers=1, progress=False, with_helpers=with_helpers)
+        return fb.prompts[0]
+
+    def test_java_helper_is_sent_only_when_asked(self):
+        self.repo({"src/web/Page.java": "import app.util.Source;\nclass Page {\n  run(new Source(r).get());\n}\n",
+                   "src/app/util/Source.java": "class Source { String get() { return \"fixed\"; } }\n",
+                   "src/other/Source.java": "class Source { /* wrong one */ }\n",
+                   "src/web/Unused.java": "class Unused {}\n"})
+        log = sarif_for("src/web/Page.java", 3)
+        self.assertNotIn("fixed", self.prompt(log, with_helpers=False))
+        p = self.prompt(log)
+        self.assertIn('file: src/app/util/Source.java\n1 | class Source { String get() { return "fixed"; } }', p)
+        self.assertNotIn("wrong one", p)
+        self.assertNotIn("Unused", p)
+
+    def test_python_and_js_imports(self):
+        self.repo({"src/app/view.py": "from app.db import (\n    query as q,\n)\nfrom . import util\nimport os\nq(util.x)\n",
+                   "src/app/db.py": "PY_DB = 1\n", "src/app/util.py": "PY_UTIL = 1\n",
+                   "web/a.ts": "import { run } from './lib/run.js';\nconst h = require('../shared');\nrun(h);\n",
+                   "web/lib/run.ts": "TS_RUN\n", "shared/index.js": "JS_SHARED\n"})
+        p = self.prompt(sarif_for("src/app/view.py", 6))
+        self.assertIn("PY_DB", p)
+        self.assertIn("PY_UTIL", p)
+        p = self.prompt(sarif_for("web/a.ts", 3))
+        self.assertIn("TS_RUN", p)
+        self.assertIn("JS_SHARED", p)
+
+    def test_untracked_and_linked_files_are_not_sent(self):
+        outside = os.path.join(tempfile.mkdtemp(), "x.py")
+        write(outside, "OUTSIDE = 1\n")
+        os.symlink(outside, os.path.join(self.d, "linked.py"))
+        self.repo({"a.py": "import local\nimport linked\nrun(local.x, linked.y)\n", "local.py": "LOCAL_ONLY = 1\n"},
+                  untracked=("local.py",))
+        subprocess.run(["git", "add", "linked.py"], cwd=self.d, check=True)
+        p = self.prompt(sarif_for("a.py", 3))
+        self.assertNotIn("LOCAL_ONLY", p)
+        self.assertNotIn("OUTSIDE", p)
+
+    def test_helper_secrets_are_masked_and_large_files_only_named(self):
+        self.repo({"a.py": "import cfg\nimport big\nrun(cfg.k, big.x)\n", "cfg.py": f'k = "{FAKE_KEY}"\n',
+                   "big.py": "BIG_LINE = 1\n" * (ai_triage.MAX_HELPER_FILE_LINES + 1)})
+        log = sarif_for("a.py", 3)
+        log["runs"] += sarif_for("cfg.py", 1, sensitive=True)["runs"]
+        p = self.prompt(log)
+        self.assertIn("file: cfg.py", p)
+        self.assertNotIn(FAKE_KEY, p)
+        self.assertNotIn("BIG_LINE", p)
+        self.assertIn("not shown, over the size limit: big.py", p)
 
 
 class EvalTests(unittest.TestCase):
@@ -253,6 +348,9 @@ class EvalTests(unittest.TestCase):
         low = m["thresholds"]["low"]
         self.assertEqual(low["real_findings_dismissed"], 1)    # T3 dismissed at the low threshold
         self.assertAlmostEqual(low["end_to_end_recall"], 0.45)
+        self.assertEqual((m["uncertain"]["real"], m["uncertain"]["false"]), (0, 1))  # T4, on its own
+        self.assertEqual(m["uncertain"]["share_of_sample"]["value"], 0.25)
+        self.assertEqual((m["decided"]["accuracy"]["k"], m["decided"]["accuracy"]["n"]), (2, 3))  # T3 is wrong
 
     def test_stratified_sample_is_proportional_and_stable(self):
         expected = {f"T{i}": {"category": "sqli" if i % 2 else "xss", "real": i % 3 == 0, "cwe": 89}
