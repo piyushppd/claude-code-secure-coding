@@ -7,7 +7,8 @@
     "model": "claude-opus-5-5",
     "effort": "medium",
     "backend": "claude-cli",
-    "seed": 20261221
+    "seed": 20261221,
+    "prompt_version": "v1"
   },
   "semgrep": {
     "in_scope_findings": 1800,
@@ -496,14 +497,48 @@
         "end_to_end_recall": 0.8819787985865725
       }
     },
-    "accuracy_at_medium": {
-      "value": 0.9866666666666667,
-      "k": 296,
-      "n": 300,
-      "ci95": [
-        0.9662239391535501,
-        0.9948031223153204
-      ]
+    "uncertain": {
+      "share_of_sample": {
+        "value": 0.06666666666666667,
+        "k": 20,
+        "n": 300,
+        "ci95": [
+          0.04356717679698386,
+          0.10072379586772037
+        ]
+      },
+      "real": 16,
+      "false": 4
+    },
+    "decided": {
+      "count": 280,
+      "accuracy": {
+        "value": 1.0,
+        "k": 280,
+        "n": 280,
+        "ci95": [
+          0.9864656907232767,
+          1.0
+        ]
+      },
+      "true_positive_verdicts_right": {
+        "value": 1.0,
+        "k": 192,
+        "n": 192,
+        "ci95": [
+          0.9803841471883398,
+          0.9999999999999998
+        ]
+      },
+      "false_positive_verdicts_right": {
+        "value": 1.0,
+        "k": 88,
+        "n": 88,
+        "ci95": [
+          0.9581714604275188,
+          1.0
+        ]
+      }
     }
   }
 }

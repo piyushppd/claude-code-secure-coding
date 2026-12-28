@@ -18,6 +18,8 @@ Method (see README.md in this folder):
   * Triage keeps a finding unless it says false_positive at or above a confidence threshold. Reported per threshold:
     precision of kept findings, retention of real findings (triage recall), share of false positives removed, and
     end-to-end recall (Semgrep recall x retention). 95% Wilson intervals.
+  * "uncertain" is counted on its own, not as right or wrong: how many findings went to a person, how many of those were
+    real, and how often the verdicts the model did commit to were right.
 """
 from __future__ import annotations
 
@@ -164,11 +166,19 @@ def triage_metrics(sample: list, expected: dict, verdicts: dict, semgrep_recall:
             "real_findings_dismissed": len(real) - len(kept_real),
             "end_to_end_recall": (semgrep_recall * retention["value"]) if retention["value"] is not None else None,
         }
-    # Agreement as a plain classifier (uncertain counts as "real"), at the default threshold.
-    pred_real = {t: not ai_triage.dismisses(verdicts[t], "medium") for t in sample}
-    tp = sum(1 for t in sample if pred_real[t] and expected[t]["real"])
-    tn = sum(1 for t in sample if not pred_real[t] and not expected[t]["real"])
-    out["accuracy_at_medium"] = ratio(tp + tn, len(sample))
+    # Uncertain on its own: it is neither a right nor a wrong verdict, it is work for a person.
+    unsure = [t for t in sample if verdicts[t]["verdict"] == "uncertain"]
+    said = {v: [t for t in sample if verdicts[t]["verdict"] == v] for v in ("true_positive", "false_positive")}
+    right_tp = sum(1 for t in said["true_positive"] if expected[t]["real"])
+    right_fp = sum(1 for t in said["false_positive"] if not expected[t]["real"])
+    out["uncertain"] = {"share_of_sample": ratio(len(unsure), len(sample)),
+                        "real": sum(1 for t in unsure if expected[t]["real"]),
+                        "false": sum(1 for t in unsure if not expected[t]["real"]),
+                        "names_what_it_needs": ratio(sum(1 for t in unsure if verdicts[t].get("needs")), len(unsure))}
+    out["decided"] = {"count": len(sample) - len(unsure),
+                      "accuracy": ratio(right_tp + right_fp, len(sample) - len(unsure)),
+                      "true_positive_verdicts_right": ratio(right_tp, len(said["true_positive"])),
+                      "false_positive_verdicts_right": ratio(right_fp, len(said["false_positive"]))}
     return out
 
 
@@ -250,14 +260,27 @@ def report_md(meta: dict, base: dict, dropped: Counter, tri: dict | None) -> str
         L.append(f"| {cat} | {c['tests']} | {c['flagged']} | {pct(c['precision'])} | {pct(c['recall'])} | "
                  f"{pct(c['false_positive_rate'])} |")
     if tri:
+        dec, unc = tri["decided"], tri["uncertain"]
         L += ["", "## Semgrep + AI triage", "",
-              f"Model `{meta['model']}` (effort {meta['effort']}, backend {meta['backend']}), stratified sample of "
+              f"Model `{meta['model']}` (effort {meta['effort']}, backend {meta['backend']}, prompt "
+              f"{meta.get('prompt_version', 'v1')}), stratified sample of "
               f"{tri['sample']} in-scope findings ({tri['sample_real']} real, {tri['sample_false']} false), seed "
               f"{meta['seed']}, blinded code. Verdicts: "
               + ", ".join(f"{v} {k}" for k, v in sorted(tri["verdicts"].items()))
               + (f"; {tri['errors']} errors kept as uncertain" if tri["errors"] else "") + ".", "",
               f"Semgrep precision on this sample: {pct(tri['semgrep_precision_in_sample'])}.", "",
-              "A finding is dismissed only when the model says false_positive at or above the threshold.", "",
+              "Uncertain findings are counted on their own, as work for a person:", "",
+              "| | Findings | Right |", "|---|---|---|",
+              f"| Decided: true_positive | {dec['true_positive_verdicts_right']['n']} | "
+              f"{pct(dec['true_positive_verdicts_right'])} |",
+              f"| Decided: false_positive | {dec['false_positive_verdicts_right']['n']} | "
+              f"{pct(dec['false_positive_verdicts_right'])} |",
+              f"| **All decided** | {dec['count']} | {pct(dec['accuracy'])} |",
+              f"| **Uncertain, for human review** | {unc['share_of_sample']['k']} "
+              f"({100 * unc['share_of_sample']['value']:.1f}% of the sample) | not scored: {unc['real']} real, "
+              f"{unc['false']} false |", "",
+              "A finding is dismissed only when the model says false_positive at or above the threshold. Uncertain "
+              "findings are always kept, so they count in the precision below.", "",
               "| Dismiss at confidence ≥ | Precision after triage | Triage recall (real kept) | False positives removed | Real findings dismissed | End-to-end recall |",
               "|---|---|---|---|---|---|"]
         for thr, m in tri["thresholds"].items():
@@ -288,7 +311,8 @@ def main(argv=None) -> int:
         with open(a.meta, encoding="utf-8") as fh:
             meta = json.load(fh)
     meta.setdefault("date", "unknown")
-    meta.update({"model": a.model, "effort": a.effort, "backend": a.triage, "seed": a.seed})
+    meta.update({"model": a.model, "effort": a.effort, "backend": a.triage, "seed": a.seed,
+                 "prompt_version": ai_triage.PROMPT_VERSION})
     expected = load_expected(a.benchmark)
     with open(a.sarif, encoding="utf-8") as fh:
         log = json.load(fh)

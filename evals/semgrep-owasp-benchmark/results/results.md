@@ -27,11 +27,20 @@ Findings left out of scope: 458 second finding on the same test case, 307 CWE do
 
 ## Semgrep + AI triage
 
-Model `claude-opus-5-5` (effort medium, backend claude-cli), stratified sample of 300 in-scope findings (208 real, 92 false), seed 20261221, blinded code. Verdicts: 88 false_positive, 192 true_positive, 20 uncertain.
+Model `claude-opus-5-5` (effort medium, backend claude-cli, prompt v1), stratified sample of 300 in-scope findings (208 real, 92 false), seed 20261221, blinded code. Verdicts: 88 false_positive, 192 true_positive, 20 uncertain.
 
 Semgrep precision on this sample: 69.3% (64–74).
 
-A finding is dismissed only when the model says false_positive at or above the threshold.
+Uncertain findings are counted on their own, as work for a person:
+
+| | Findings | Right |
+|---|---|---|
+| Decided: true_positive | 192 | 100.0% (98–100) |
+| Decided: false_positive | 88 | 100.0% (96–100) |
+| **All decided** | 280 | 100.0% (99–100) |
+| **Uncertain, for human review** | 20 (6.7% of the sample) | not scored: 16 real, 4 false |
+
+A finding is dismissed only when the model says false_positive at or above the threshold. Uncertain findings are always kept, so they count in the precision below.
 
 | Dismiss at confidence ≥ | Precision after triage | Triage recall (real kept) | False positives removed | Real findings dismissed | End-to-end recall |
 |---|---|---|---|---|---|

@@ -26,11 +26,16 @@ download, `--metrics=off`).
    gets a hashed name, so the model cannot recognise the test case and recall its public answer. Line numbers stay
    the same.
 5. **Triage.** The model sees the rule, its message and the numbered file, with flagged lines marked. It returns a
-   verdict, a confidence (low, medium, high) and a short rationale, through a JSON schema.
+   verdict, a confidence (low, medium, high), a short rationale and, when uncertain, what it would need to see, through
+   a JSON schema. Only the flagged file is sent (`--with-helpers` is not used: the Benchmark's helper comments say which
+   methods are safe, which would give the answer away).
 6. **Score.** A finding is dismissed only when the model says false positive at or above a confidence threshold;
    uncertain findings are kept. For each threshold: precision of kept findings, **triage recall** (share of real
    findings kept), share of false positives removed, real findings wrongly dismissed, and end-to-end recall
    (Semgrep recall × triage recall). All with 95% Wilson intervals.
+7. **Count uncertain on its own.** It is neither a right nor a wrong verdict but work for a person, so the report gives
+   the number of uncertain findings, how many of them were real, and the accuracy of the verdicts the model did commit
+   to. A better prompt keeps decided accuracy high without sending everything to a person; read the two together.
 
 Triage recall is the number to watch: a triage step that throws away real vulnerabilities to look precise is worse than
 no triage.
@@ -62,6 +67,11 @@ seed 20261221, blinded code. 0 errors; about 5 minutes with 8 workers.
 | False positives removed | – | **88 of 92** (95.7%, CI 89–98) |
 | End-to-end recall | 88.2% | 88.2% (estimated) |
 
+| Counted separately | Findings | Right |
+|---|---|---|
+| Decided (true or false positive) | 280 | **280** (100%, CI 99–100) |
+| Uncertain, for human review | 20 (6.7%) | not scored: 16 real, 4 false |
+
 | Ground truth \ verdict | true_positive | false_positive | uncertain |
 |---|---|---|---|
 | Real (208) | 192 | 0 | 16 |
@@ -71,6 +81,12 @@ No verdict was wrong. The 20 uncertain findings are kept for a person; all of th
 not see (`ThingFactory`, `SeparateClassRequest`), which is the one-file-context limit below. Every false-positive verdict
 was high confidence, so all three dismissal thresholds give the same result. Every verdict and rationale:
 [results/verdicts.jsonl](results/verdicts.jsonl).
+
+**These numbers are for prompt v1.** Plugin v1.5.0 uses prompt v2, which must answer uncertain and name what is missing
+whenever the verdict depends on unseen code. The reason: in a live run on `BenchmarkTest00051.java`, v1 marked line 60
+real with high confidence, although the value comes from `SeparateClassRequest.getTheValue()`, a helper it could not see
+that returns a fixed value. v2 has not been run on the 300-finding sample yet; expect more uncertain findings. The
+tables above are the saved v1 verdicts, scored again with uncertain counted separately.
 
 **Read with care:** in 4 rationales (all on false findings, all answered uncertain) the model said the code resembles the
 OWASP Benchmark despite the blinding, so recognition of the public test suite may have helped elsewhere without being

@@ -76,8 +76,15 @@ other tools are picked up when they are in `.security-audit/`.
 Use `--backend api` when an Anthropic API key is set
 instead of a Claude Code sign-in. Treat the triage as advice: an AI "false positive" is a suppression `underReview`,
 never a reason to skip a fix or to edit the exceptions files, and it does not change PASS or FAIL. Use it to order
-the work: fix the `true_positive` and `uncertain` findings first (step 3), document each `false_positive` with the
+the work: fix the `true_positive` findings first (step 3), document each `false_positive` with the
 triage rationale in the **Recommended Fix** column for a reviewer to accept, then re-run the audit (step 4) to confirm.
+
+`uncertain` findings are for a person to decide. The verdict depends on code or settings the triage was not shown, and
+`ai-triage.md` lists them under **Needs human review** with what is needed. Never treat one as a false positive, dismiss
+it or leave it out. Open what it names, tell the user what you found, and put
+`Needs human review: <what is needed, and what you found>` in **Recommended Fix**. A safe, local fix is still fine. If many are uncertain because of
+helper code in the same repository, offer to run the triage again with `--with-helpers`, and say that it sends those
+source files to Claude too; add the flag only when the user agrees.
 
 ## 4. Re-run and finalise the report
 
@@ -90,6 +97,7 @@ prose and no copy of the chat.
 ## 5. Report back in chat
 
 - If the overall result is PASS, state **PASS** explicitly.
+- List `uncertain` triage findings on their own, with what each one needs; do not fold them into the other groups.
 - Otherwise list, in a short table: what you fixed, what is documented and needs a human (rotation, PVR, architecture
   decision, exception approval), and what still blocks the commit.
 - If a semantic issue needs deeper analysis (complex input-to-sink data flows) and Semgrep is not installed, suggest
