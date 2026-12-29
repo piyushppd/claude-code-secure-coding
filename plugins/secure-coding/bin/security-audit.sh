@@ -18,7 +18,7 @@
 # Exit codes: 0 PASS | 1 FAIL (findings) | 2 BLOCKED (required tool unavailable)
 #
 # Design rules:
-#   * Never installs anything. Tools must be installed beforehand (templates/Brewfile).
+#   * Never installs anything. Tools must be installed beforehand (see the README).
 #     A missing tool is reported as UNAVAILABLE and the gate fails closed.
 #   * Python tools run through uv when they live in the project's .venv.
 #   * Raw tool output goes to .security-audit/ (self-gitignored).
@@ -26,8 +26,8 @@
 #     ${var^}, no GNU-only cp/sed options. tests/run-tests.sh checks this.
 # =============================================================================
 set -uo pipefail
-# GUI-launched sessions (macOS apps) may not inherit the shell's PATH.
-export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:${HOME:-}/.local/bin"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$HERE/platform.sh" || exit 2   # sets PLATFORM and PATH
 
 SCOPE="full"; FAST=0; HISTORY=0; REPORT=""
 while [ $# -gt 0 ]; do
@@ -110,7 +110,7 @@ exception_one() { # exception_one ADVISORY_ID -> prints "ticket until date" if a
     [[ "$exp" < "$TODAY" ]] && continue               # expired
     [ -n "$tic" ] || continue                         # ticket / PVR ref required
     [ "$id" = "$1" ] && { echo "$tic until $exp"; return 0; }
-  done < "$EXC_FILE"
+  done < <(tr -d '\r' < "$EXC_FILE")
   return 1
 }
 exception_for() { # every advisory id in the issue text must be accepted
@@ -123,10 +123,11 @@ exception_for() { # every advisory id in the issue text must be accepted
 }
 CUR_CAT=""
 add_finding() { # SEV TOOL FILE LINE ISSUE FIX ; marks CUR_CAT as FAIL unless accepted
-  local sev="$1" fix="$6" exc
+  local sev="$1" file="$3" fix="$6" exc
+  if [ "$PLATFORM" = windows ]; then file="${file//\\//}"; file="${file#"$ROOT"/}"; fi   # scanners print C:\repo\file
   if [[ "$CUR_CAT" =~ ^(SCA|IAC)$ ]] && exc=$(exception_for "$5"); then sev="Accepted"; fix="Risk accepted: $exc"
   else [ -n "$CUR_CAT" ] && mark "$CUR_CAT" FAIL; fi
-  FINDING_ROWS+="| $sev | $(md "$2") | $(md "$3") | $4 | $(md "$5") | $(md "$fix") |"$'\n'
+  FINDING_ROWS+="| $sev | $(md "$2") | $(md "$file") | $4 | $(md "$5") | $(md "$fix") |"$'\n'
 }
 mark() { # mark CATEGORY STATUS  (FAIL beats PASS; UNAVAILABLE beats both)
   local cat="$1" st="$2" cur
@@ -152,7 +153,7 @@ have() {
 # (for example installed with `uv tool install`). Never installs.
 py_tool() { # py_tool DIR TOOL -> prints command prefix or returns 1
   local dir="$1" tool="$2"
-  if { [ -x "$dir/.venv/bin/$tool" ]; } && have uv; then
+  if { [ -x "$dir/.venv/bin/$tool" ] || [ -x "$dir/.venv/Scripts/$tool.exe" ]; } && have uv; then
     echo "uv run --project $dir --no-sync $tool"; return 0
   fi
   if have "$tool"; then echo "$tool"; return 0; fi
@@ -214,7 +215,7 @@ IAC_FILES=$( {
 # 1. Secret scan - gitleaks (all languages, mandatory)
 # =============================================================================
 if ! have gitleaks; then
-  unavailable SECRETS gitleaks "not on PATH. Install it: brew install gitleaks."
+  unavailable SECRETS gitleaks "not on PATH. Install it: $(install_hint gitleaks)."
 else
   GL_ARGS=(--no-banner --redact --exit-code 1 --report-format json)
   [ -f .gitleaks.toml ] && GL_ARGS+=(--config .gitleaks.toml)
@@ -228,6 +229,7 @@ else
     elif [ $rc -eq 1 ] && [ -s "$rep" ]; then
       add_tool gitleaks "$shown" FINDINGS; CUR_CAT=SECRETS
       while IFS=$'\t' read -r f l r; do
+        [ "$PLATFORM" = windows ] && f="${f//\\//}"
         f="${f#"$OUT"/snapshot/}"
         add_finding High gitleaks "$f" "$l" "Hardcoded secret ($r)" \
           "Move to env var / secrets manager, add name to .env.example; rotate the credential"
@@ -607,7 +609,7 @@ if [ -n "$OTHER_LOCKS" ] && other_in_scope; then
   CUR_CAT=SCA
   first_lock=$(printf '%s\n' "$OTHER_LOCKS" | head -1)
   if ! have trivy; then
-    unavailable SCA "trivy fs" "dependency lockfile found (for example $first_lock) but trivy is not on PATH. Install it: brew install trivy."
+    unavailable SCA "trivy fs" "dependency lockfile found (for example $first_lock) but trivy is not on PATH. Install it: $(install_hint trivy)."
   else
     rep=".security-audit/trivy-fs.json"
     sca_cmd=(trivy fs --config .security-audit/trivy.yaml --ignorefile .security-audit/trivyignore --skip-version-check --disable-telemetry --scanners vuln --severity MEDIUM,HIGH,CRITICAL
@@ -651,7 +653,7 @@ if [ -n "$IAC_FILES" ] && iac_in_scope; then
   IAC="PASS"; CUR_CAT=IAC
   first_iac=$(printf '%s\n' "$IAC_FILES" | head -1)
   if ! have trivy; then
-    unavailable IAC trivy "IaC files found (for example $first_iac) but trivy is not on PATH. Install it: brew install trivy."
+    unavailable IAC trivy "IaC files found (for example $first_iac) but trivy is not on PATH. Install it: $(install_hint trivy)."
   else
     rep=".security-audit/trivy-config.json"
     iac_cmd=(trivy config --config .security-audit/trivy.yaml --ignorefile .security-audit/trivyignore --skip-version-check --disable-telemetry --severity MEDIUM,HIGH,CRITICAL --exit-code 1
@@ -685,7 +687,7 @@ fi
 SEMGREP=""
 if [ "$SCOPE" = "full" ]; then
   if ! have semgrep; then
-    NOTES+="- **Semgrep skipped** (optional): semgrep is not installed (brew install semgrep)."$'\n'
+    NOTES+="- **Semgrep skipped** (optional): semgrep is not installed ($(install_hint semgrep))."$'\n'
   else
     SEMGREP="PASS"; rep=".security-audit/semgrep.json"
     sg_cmd=(semgrep scan --metrics=off --disable-version-check --quiet --json --output "$rep")
@@ -738,7 +740,7 @@ if [ "$SCOPE" = "full" ]; then
   elif [ -z "${SONAR_TOKEN:-}" ]; then
     NOTES+="- **SonarQube skipped** (optional): SONAR_TOKEN is not set."$'\n'
   elif ! have sonar-scanner; then
-    NOTES+="- **SonarQube skipped** (optional): sonar-scanner is not installed (brew install sonar-scanner)."$'\n'
+    NOTES+="- **SonarQube skipped** (optional): sonar-scanner is not installed ($(install_hint sonar-scanner))."$'\n'
   elif [ -n "$SQ_JAVA" ] && [ -z "$SQ_BINS" ]; then
     NOTES+="- **SonarQube skipped** (optional): Java sources found but no compiled classes; build the project first."$'\n'
   else

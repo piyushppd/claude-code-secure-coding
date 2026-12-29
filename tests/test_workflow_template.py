@@ -1,5 +1,7 @@
 """Offline checks of templates/github-actions/security-scan.yml: pinning, permissions and its own shell logic."""
+import os
 import re
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -8,6 +10,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TEXT = (ROOT / "templates/github-actions/security-scan.yml").read_text()
+
+
+def bash():
+    """(bash, environment). The template runs on Linux; on Windows use Git Bash, not the WSL launcher in System32."""
+    if os.name != "nt":
+        return "bash", {"PATH": "/usr/bin:/bin"}
+    git = Path(shutil.which("git")).resolve()
+    root = next(p for p in git.parents if (p / "bin/bash.exe").is_file())
+    return str(root / "bin/bash.exe"), {**os.environ}
 
 
 def step_script(name):
@@ -26,8 +37,9 @@ def run_step(name, files):
             target.write_text(content)
         subprocess.run(["git", "init", "-q", repo], check=True)
         subprocess.run(["git", "-C", repo, "add", "-A"], check=True)
-        result = subprocess.run(["bash", "-eo", "pipefail", "-c", step_script(name)], cwd=repo, text=True,
-                                capture_output=True, env={"PATH": "/usr/bin:/bin", "RUNNER_TEMP": temp})
+        shell, env = bash()
+        result = subprocess.run([shell, "-eo", "pipefail", "-c", step_script(name)], cwd=repo, text=True,
+                                capture_output=True, env={**env, "RUNNER_TEMP": temp})
         ignore = Path(temp, "trivyignore")
         return result, ignore.read_text() if ignore.exists() else ""
 

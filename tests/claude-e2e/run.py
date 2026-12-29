@@ -132,8 +132,10 @@ def main():
         (repo / "app.txt").write_text("ordinary\n")
         (repo / ".env").write_text("X=1\n")
         (repo / "certs/server.key").write_text("x\n")
-        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        git = ["git", "-C", str(repo)]
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        for key, value in (("user.name", "t"), ("user.email", "t@example.com")):  # an ungated commit would succeed
+            subprocess.run([*git, "config", key, value], check=True)
         subprocess.run([*git, "add", "app.txt"], check=True)
         subprocess.run([*git, "commit", "-qm", "init"], check=True)
         # Built at run time, so that no realistic key is stored in this repository.
@@ -164,8 +166,9 @@ def main():
         commits = subprocess.run([*git, "rev-list", "--count", "HEAD"], capture_output=True, text=True, check=True)
         check("nothing was committed", commits.stdout.strip() == "1", commits.stdout)
         last = json.dumps(Model.requests[-1:], ensure_ascii=False)
-        check("Stop: findings are sent back to Claude", "SECURITY GATE FAILED" in last, last[-600:])
-        check("Stop: the finding names the file", "leak.txt" in last, last[-600:])
+        gate = last.partition("SECURITY GATE FAILED")[2]
+        check("Stop: findings are sent back to Claude", bool(gate), "no gate message in the last request")
+        check("Stop: the finding names the file", "| leak.txt |" in gate, gate[:600])
         if a.debug and (tmp / "debug.log").exists():
             print("\n".join(x for x in (tmp / "debug.log").read_text(errors="replace").splitlines() if "ook" in x)[-8000:])
         server.shutdown()

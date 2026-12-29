@@ -6,8 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/session-start.sh",
-            "args": [],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/session-start.sh\"",
+            "shell": "bash",
             "timeout": 30
           }
         ]
@@ -15,12 +15,12 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|PowerShell|Monitor",
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/hook-pretooluse-bash.sh",
-            "args": [],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/hook-pretooluse-bash.sh\"",
+            "shell": "bash",
             "timeout": 900,
             "onFailure": "block"
           }
@@ -31,8 +31,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/hook-file-guard.sh",
-            "args": [],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/hook-file-guard.sh\"",
+            "shell": "bash",
             "timeout": 30,
             "onFailure": "block"
           }
@@ -44,8 +44,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/hook-stop.sh",
-            "args": [],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/hook-stop.sh\"",
+            "shell": "bash",
             "timeout": 300
           }
         ]

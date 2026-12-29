@@ -1,7 +1,6 @@
-# Report-only: the same offline tests on Windows under Git Bash, to show what would need fixing before Windows support.
-# Windows is not a supported platform yet. Keep this check out of the required checks, so a red result blocks no merge.
-# It covers the scripts only, not the plugin running inside Claude Code on Windows.
-name: windows (report only)
+# The offline tests on Windows under Git Bash, which Claude Code uses to run the hooks there.
+# claude-e2e.yml runs the plugin inside Claude Code itself.
+name: windows
 on:
   push:
     branches: [main]
@@ -10,9 +9,8 @@ permissions:
   contents: read
 jobs:
   windows:
-    name: windows scripts (not supported yet)
+    name: windows scripts
     runs-on: windows-latest
-    continue-on-error: true
     timeout-minutes: 30
     defaults:
       run:

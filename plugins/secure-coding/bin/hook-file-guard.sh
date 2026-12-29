@@ -8,10 +8,12 @@
 #     secrets/ folders, or cloud, SSH, Docker and package-registry credentials.
 #   * Edit / Write: no change to the exceptions register, gitleaks, Semgrep or Trivy ignore files,
 #     the recorded architecture baseline, Claude Code settings or installed plugins (a human approves those).
-# Paths are compared in lower case, because macOS file systems usually ignore case.
+# Paths are compared in lower case, because macOS and Windows file systems usually ignore case. On Windows, C:\Users,
+# C:/Users and /c/Users are the same folder: norm_path (platform.sh) brings them to one spelling.
 # =============================================================================
 set -uo pipefail
-export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$HERE/platform.sh" || exit 2   # sets PLATFORM and PATH
 INPUT="$(cat)"
 if ! command -v jq >/dev/null 2>&1; then
   echo "Blocked by security policy: jq is not installed, so the file guard cannot run. Install jq on this machine." >&2
@@ -27,9 +29,10 @@ deny() {
   exit 0
 }
 
-lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
-case "$FILE" in "~/"*) FILE="$HOME/${FILE#\~/}" ;; esac
-P="$(lower "$FILE")"; H="$(lower "${HOME:-/nonexistent}")"; B="${P##*/}"
+case "$FILE" in "~/"*|"~\\"*) FILE="${HOME:-}/${FILE:2}" ;; esac
+P="$(norm_path "$FILE")"; H="$(norm_path "${HOME:-/nonexistent}")"; B="${P##*/}"
+# On Windows HOME can point elsewhere (a network drive), while tools keep credentials in the user profile.
+if [ -n "${USERPROFILE:-}" ]; then U="$(norm_path "$USERPROFILE")"; case "$P" in "$U"/*|"$U") P="$H${P#"$U"}" ;; esac; fi
 
 case "$TOOL" in
   Read|Grep)

@@ -86,7 +86,7 @@ def list_files(root):
         names = []
         for folder, dirs, files in os.walk(root):
             dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-            names += [os.path.relpath(os.path.join(folder, f), root) for f in files]
+            names += [os.path.relpath(os.path.join(folder, f), root).replace(os.sep, "/") for f in files]
     return sorted({n for n in names if n and not SKIP_DIRS & set(n.split("/")[:-1]) and inside(root, os.path.join(root, n))})
 
 
@@ -555,6 +555,9 @@ def check(root, doc, template):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if os.name == "nt" and hasattr(stream, "reconfigure"):  # Windows pipes default to a legacy code page
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", default=".", help="repository root (default: current folder)")
     sub = parser.add_subparsers(dest="command", required=True)
