@@ -55,10 +55,10 @@ The false positives are all in the data-flow categories: command injection 51.8%
 path traversal 53.1%, SQL injection 59.8%, XSS 65.2%, trust boundary 70.5%. Weak crypto, weak hashing, weak random and
 insecure cookies are 100% precise. Full table: [results/results.md](results/results.md).
 
-### Semgrep + AI triage (300-finding sample, 21 Dec 2026)
+### Semgrep + AI triage (300-finding sample, 29 Dec 2026)
 
 Claude Opus 5.5, medium effort, `claude-cli` backend, stratified sample of 300 in-scope findings (208 real, 92 false),
-seed 20261221, blinded code. 0 errors; about 5 minutes with 8 workers.
+seed 20261221, blinded code, prompt v2 (plugin v1.5.0). 0 errors; about 5 minutes with 8 workers.
 
 | | Semgrep alone (sample) | After AI triage |
 |---|---|---|
@@ -69,27 +69,37 @@ seed 20261221, blinded code. 0 errors; about 5 minutes with 8 workers.
 
 | Counted separately | Findings | Right |
 |---|---|---|
-| Decided (true or false positive) | 280 | **280** (100%, CI 99–100) |
-| Uncertain, for human review | 20 (6.7%) | not scored: 16 real, 4 false |
+| Decided (true or false positive) | 276 | **276** (100%, CI 99–100) |
+| Uncertain, for human review | **24** (8.0%, CI 5–12) | not scored: 20 real, 4 false |
 
 | Ground truth \ verdict | true_positive | false_positive | uncertain |
 |---|---|---|---|
-| Real (208) | 192 | 0 | 16 |
+| Real (208) | 188 | 0 | 20 |
 | False (92) | 0 | 88 | 4 |
 
-No verdict was wrong. The 20 uncertain findings are kept for a person; all of them depend on a helper class the model could
+No decided verdict was wrong. The 24 uncertain findings are kept for a person. Most of them (20) are real, so uncertain does
+not mean noise. Each names what it needs, and all of them depend on a helper class the model could
 not see (`ThingFactory`, `SeparateClassRequest`), which is the one-file-context limit below. Every false-positive verdict
 was high confidence, so all three dismissal thresholds give the same result. Every verdict and rationale:
 [results/verdicts.jsonl](results/verdicts.jsonl).
 
-**These numbers are for prompt v1.** Plugin v1.5.0 uses prompt v2, which must answer uncertain and name what is missing
-whenever the verdict depends on unseen code. The reason: in a live run on `BenchmarkTest00051.java`, v1 marked line 60
-real with high confidence, although the value comes from `SeparateClassRequest.getTheValue()`, a helper it could not see
-that returns a fixed value. v2 has not been run on the 300-finding sample yet; expect more uncertain findings. The
-tables above are the saved v1 verdicts, scored again with uncertain counted separately.
+**Compared with prompt v1** (21 Dec 2026, same 300 findings, model and settings). Since plugin v1.5.0 the prompt (v2) must
+answer uncertain and name what is missing whenever the verdict depends on unseen code. The reason: in a live run on
+`BenchmarkTest00051.java`, v1 marked line 60 real with high confidence, although the value comes from
+`SeparateClassRequest.getTheValue()`, a helper it could not see that returns a fixed value.
 
-**Read with care:** in 4 rationales (all on false findings, all answered uncertain) the model said the code resembles the
-OWASP Benchmark despite the blinding, so recognition of the public test suite may have helped elsewhere without being
+| | Prompt v1 | Prompt v2 |
+|---|---|---|
+| Precision after triage | 98.1% | 98.1% |
+| Real findings kept | 208 of 208 | 208 of 208 |
+| False positives removed | 88 of 92 | 88 of 92 |
+| Uncertain, for human review | 20 (6.7%) | **24** (8.0%) |
+
+The only change is four real findings that moved from true positive to uncertain. v1 was right about them, but by assuming
+what an unseen helper does.
+
+**Read with care:** in 1 rationale (4 with prompt v1) the model said the code matches the OWASP Benchmark despite the
+blinding, so recognition of the public test suite may have helped elsewhere without being
 stated. Expect lower numbers on real repositories. Triage only filters what Semgrep reports, so it cannot raise recall.
 
 ## Reproduce
@@ -113,7 +123,7 @@ Needs `git` and `uv`; the `claude-cli` backend also needs Claude Code signed in.
 - **Synthetic code.** Benchmark cases are short, single-servlet and Java-only. They measure reasoning about data flow,
   not repository-scale triage.
 - **Contamination.** The Benchmark is public. Blinding removes the names a model could look up, but cannot rule out
-  that the code patterns themselves were seen in training; 4 of 300 rationales say so explicitly.
+  that the code patterns themselves were seen in training; 1 of 300 rationales says so explicitly (4 with prompt v1).
 - **Triage, not fixing.** This measures whether the verdicts are right, not whether Claude's fixes for the real findings
   are correct. A fix eval (patch, rescan, run tests) is the next step.
 - **gitleaks and SonarQube** are not measured yet: there is no public labelled set for them. The same scorer can take

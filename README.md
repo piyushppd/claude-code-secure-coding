@@ -262,8 +262,9 @@ uv run $T/ai_triage.py .security-audit/findings.sarif --backend claude-cli \
 and Semgrep + AI triage on the OWASP Benchmark for Java (2,740 labelled cases) with blinded code, and reports precision,
 triage recall and false positives removed with confidence intervals. On a 300-finding sample, triage raised precision
 from 69.3% to **98.1%**, kept all 208 real findings and removed 88 of 92 false positives (Claude Opus 5.5; see the eval
-for the caveats, including that the Benchmark is public). That run used the
-prompt before v1.5.0; the stricter "uncertain" rule has not been re-measured yet.
+for the caveats, including that the Benchmark is public). It left 24 of
+the 300 (8.0%) as uncertain for a person; 20 of those were real, so review every one. That is a benchmark result, not a
+forecast: code that relies more on other files can leave more uncertain. `--with-helpers` has not been measured.
 
 ## Enforce it for a team (IT, optional)
 
