@@ -1,0 +1,33 @@
+name: probe
+on: pull_request
+permissions: {contents: read}
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - shell: pwsh
+        continue-on-error: true
+        run: |
+          foreach ($i in 'jqlang.jq','Gitleaks.Gitleaks','AquaSecurity.Trivy','astral-sh.uv','OpenJS.NodeJS.LTS','Git.Git','Python.Python.3.13','EclipseAdoptium.Temurin.21.JDK') {
+            winget show --exact --id $i --accept-source-agreements --disable-interactivity | Select-String 'Found|Version:|No package' }
+          winget install --exact --id Gitleaks.Gitleaks --accept-source-agreements --accept-package-agreements --disable-interactivity
+          winget install --exact --id AquaSecurity.Trivy --accept-source-agreements --accept-package-agreements --disable-interactivity
+          Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Links" -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\Program Files\WinGet\Links" -ErrorAction SilentlyContinue
+      - shell: bash
+        run: |
+          python3 -m pip install -q uv; for t in pip-audit bandit ruff semgrep; do uv tool install -q $t; done
+          ls ~/.local/bin; command -v gitleaks trivy pip-audit || true
+          mkdir "$RUNNER_TEMP/my repo"; cd "$RUNNER_TEMP/my repo"; git init -q .
+          mkdir -p src web; printf 'import subprocess\ndef f(x):\n    subprocess.call(x, shell=True)\n' > src/app.py
+          echo 'requests==2.19.0' > requirements.txt; printf 'FROM ubuntu:24.04\nRUN echo x\n' > Dockerfile
+          printf '{"name":"x","version":"1.0.0","dependencies":{"minimist":"0.0.8"}}' > web/package.json; (cd web; npm install --package-lock-only --silent; npm i -D eslint @eslint/js eslint-plugin-security --silent; echo 'eval(process.argv[2]);' > a.js; cp "$GITHUB_WORKSPACE/templates/eslint.config.mjs" .)
+          printf 'module x\n\ngo 1.22\n\nrequire golang.org/x/net v0.1.0\n' > go.mod
+          printf 'aws_key = "%s%s"\n' AKIA Q3ZXN7PLW5RTY2KD > src/leak.txt
+          bash "$GITHUB_WORKSPACE/plugins/secure-coding/bin/security-audit.sh" --scope full; echo "rc=$?"
+          cat SECURITY_AUDIT_REPORT.md; tail -n 5 .security-audit/*.log
+          python3 "$GITHUB_WORKSPACE/plugins/secure-coding/triage/sarif_normalize.py" --audit-dir .security-audit | grep '"uri"'
+          npm install -g @anthropic-ai/claude-code@2.1.358 >/dev/null; python3 -c "import sys;sys.path.insert(0,r'$(cygpath -m "$GITHUB_WORKSPACE")/plugins/secure-coding/triage');import ai_triage,shutil,subprocess;print(shutil.which('claude'));e=ai_triage.find_claude('claude');print(e);print(subprocess.run([e,'--version'],capture_output=True,text=True).stdout)"
