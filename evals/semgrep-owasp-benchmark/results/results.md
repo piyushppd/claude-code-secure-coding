@@ -1,6 +1,6 @@
 # Semgrep + AI triage on the OWASP Benchmark (Java v1.2)
 
-Semgrep 1.190.0 with semgrep-rules `bcee624f7732` (Java rules), Benchmark `86d670ff5ef6`. Run 2026-12-21.
+Semgrep 1.190.0 with semgrep-rules `bcee624f7732` (Java rules), Benchmark `86d670ff5ef6`. Run 2026-12-29.
 
 ## Semgrep alone
 
@@ -27,7 +27,7 @@ Findings left out of scope: 458 second finding on the same test case, 307 CWE do
 
 ## Semgrep + AI triage
 
-Model `claude-opus-5-5` (effort medium, backend claude-cli, prompt v1), stratified sample of 300 in-scope findings (208 real, 92 false), seed 20261221, blinded code. Verdicts: 88 false_positive, 192 true_positive, 20 uncertain.
+Model `claude-opus-5-5` (effort medium, backend claude-cli, prompt v2), stratified sample of 300 in-scope findings (208 real, 92 false), seed 20261221, blinded code. Verdicts: 88 false_positive, 188 true_positive, 24 uncertain.
 
 Semgrep precision on this sample: 69.3% (64–74).
 
@@ -35,10 +35,10 @@ Uncertain findings are counted on their own, as work for a person:
 
 | | Findings | Right |
 |---|---|---|
-| Decided: true_positive | 192 | 100.0% (98–100) |
+| Decided: true_positive | 188 | 100.0% (98–100) |
 | Decided: false_positive | 88 | 100.0% (96–100) |
-| **All decided** | 280 | 100.0% (99–100) |
-| **Uncertain, for human review** | 20 (6.7% of the sample) | not scored: 16 real, 4 false |
+| **All decided** | 276 | 100.0% (99–100) |
+| **Uncertain, for human review** | 24 (8.0% of the sample) | not scored: 20 real, 4 false |
 
 A finding is dismissed only when the model says false_positive at or above the threshold. Uncertain findings are always kept, so they count in the precision below.
 
