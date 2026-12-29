@@ -334,7 +334,8 @@ override teams' own settings.
   which Claude uses by default on Windows for claude.ai and Console accounts.
 - **Not automatic:** Git for Windows must be installed. Without Git Bash the hooks cannot start, and the plugin then
   blocks Claude's commands and file access rather than letting them through unchecked.
-- **Slower than on macOS:** Git Bash starts programs more slowly, so scans and commits take longer.
+- **Slower than on macOS:** Git Bash starts programs more slowly. On a GitHub Windows machine the guards added about a
+  second per call and the commit gate about five seconds in a very small repository.
 - **Deny rules:** a deny rule for Bash in your settings, such as those in `project-claude-settings.json` and
   `managed-settings.json`, makes Claude Code turn its PowerShell tool off, and Claude then uses Git Bash.
 - **WSL** counts as Linux: install the plugin and the scanners inside WSL.
@@ -383,6 +384,9 @@ tests/                                 offline tests (CI on macOS, Windows and L
 
 - **macOS** (Apple silicon, stock bash 3.2), 16 Dec 2026: secret scan, Python, npm 11, pnpm 12, Yarn 1.22 and Yarn 4
   projects and workspaces, Maven and Gradle projects, with planted secrets, vulnerable dependencies and injection flaws.
+- **Windows** (GitHub-hosted, Git Bash 5.3), 29 Dec 2026: the plugin in Claude Code 2.1.358 with a scripted model, and one full
+  audit with gitleaks and Trivy installed by winget, pip-audit, Bandit, Ruff and Semgrep installed by uv, npm audit and
+  ESLint, with planted problems that each scanner reported. Not yet used in daily work on a developer's Windows PC.
 - **Plugin**: validated with `claude plugin validate` and loaded with Claude Code 2.1.351 (skill, hooks, and the
   standards injected inline at session start), 17 Dec 2026.
 - **CI**: `tests/run-tests.sh` (gate, hooks and standards size, offline) on macOS, Windows (Git Bash) and Linux;

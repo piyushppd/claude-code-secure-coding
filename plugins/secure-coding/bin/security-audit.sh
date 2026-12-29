@@ -121,10 +121,11 @@ exception_for() { # every advisory id in the issue text must be accepted
   for id in $ids; do r=$(exception_one "$id") || return 1; out="$r"; done
   echo "$out"
 }
+slashes() { local p="${1//\\\\//}"; printf '%s' "${p//\\//}"; } # C:\repo\file -> C:/repo/file; jq's @tsv doubles each backslash
 CUR_CAT=""
 add_finding() { # SEV TOOL FILE LINE ISSUE FIX ; marks CUR_CAT as FAIL unless accepted
   local sev="$1" file="$3" fix="$6" exc
-  if [ "$PLATFORM" = windows ]; then file="${file//\\//}"; file="${file#"$ROOT"/}"; fi   # scanners print C:\repo\file
+  if [ "$PLATFORM" = windows ]; then file="$(slashes "$file")"; file="${file#"$ROOT"/}"; file="${file#./}"; fi
   if [[ "$CUR_CAT" =~ ^(SCA|IAC)$ ]] && exc=$(exception_for "$5"); then sev="Accepted"; fix="Risk accepted: $exc"
   else [ -n "$CUR_CAT" ] && mark "$CUR_CAT" FAIL; fi
   FINDING_ROWS+="| $sev | $(md "$2") | $(md "$file") | $4 | $(md "$5") | $(md "$fix") |"$'\n'
@@ -229,7 +230,7 @@ else
     elif [ $rc -eq 1 ] && [ -s "$rep" ]; then
       add_tool gitleaks "$shown" FINDINGS; CUR_CAT=SECRETS
       while IFS=$'\t' read -r f l r; do
-        [ "$PLATFORM" = windows ] && f="${f//\\//}"
+        [ "$PLATFORM" = windows ] && f="$(slashes "$f")"
         f="${f#"$OUT"/snapshot/}"
         add_finding High gitleaks "$f" "$l" "Hardcoded secret ($r)" \
           "Move to env var / secrets manager, add name to .env.example; rotate the credential"

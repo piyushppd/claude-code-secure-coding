@@ -72,6 +72,9 @@ audit changed; ok "findings fail (changed)" 1 "$RC"; has "pip-audit finding" 'PY
 audit full; ok "findings fail (full)" 1 "$RC"
 printf 'PYSEC-2018-28\t2999-01-01\tPVR-1\tok\n' > .security-exceptions.tsv; audit full; has "exception accepted" 'Accepted \| pip-audit' "$REP"
 
+stub bandit 'while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done; echo "{\"results\":[{\"issue_severity\":\"HIGH\",\"filename\":\".\\\\src\\\\app.py\",\"line_number\":1,\"test_id\":\"B602\",\"issue_text\":\"shell\"}]}" > "$out"; exit 1'
+OSTYPE=msys audit full; has "Windows: scanner paths are written with forward slashes" '\| bandit \| src/app.py \|' "$REP"
+
 echo "# tools installed with uv tool install"
 # Apps launched from the Dock do not inherit the shell PATH, so the gate itself must look in ~/.local/bin.
 new_repo localbin; echo 'x=1' > app.py; echo 'requests==2.32.0' > requirements.txt
