@@ -12,8 +12,7 @@
 # =============================================================================
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# GUI-launched sessions (macOS apps) may not inherit the shell's PATH.
-export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+. "$HERE/platform.sh" || exit 2   # sets PLATFORM and PATH
 INPUT="$(cat)"
 ACTIVE="$(printf '%s' "$INPUT" | jq -r '.stop_hook_active // false' 2>/dev/null)"
 CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)"

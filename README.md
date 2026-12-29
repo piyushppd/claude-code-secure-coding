@@ -1,9 +1,11 @@
-# Secure coding for Claude Code (macOS)
+# Secure coding for Claude Code (macOS and Windows)
 
 A Claude Code plugin that makes Claude write secure code by default and **checks the result automatically** before
 anything is committed.
 
-> **Platform:** macOS (Apple silicon and Intel). Windows support is planned for a future release.
+> **Platform:** macOS (Apple silicon and Intel) and Windows with [Git for Windows](https://git-scm.com/downloads/win). It is
+> one plugin: it detects the operating system and finds the scanners itself, with nothing to configure per platform.
+> Windows support is new in 1.6.0 (see [Windows notes](#windows-notes)).
 > **Requires:** Claude Code 2.1.295 or later.
 
 ## What you get
@@ -13,7 +15,7 @@ anything is committed.
 | **Secure coding standards** | Loaded into every session: OWASP Top 10 / CWE Top 25 practices, input validation, injection prevention, auth and session rules, crypto defaults, secrets handling, logging, AI/LLM and Terraform patterns, and a fix-or-document policy for findings. |
 | **Scan when Claude finishes** (Stop hook) | Scans what Claude changed: secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit, and Trivy for Go, Rust, .NET, Ruby, PHP, Dart, Swift and Elixir lockfiles), SAST on changed files (Bandit + Ruff, ESLint security rules), and IaC misconfiguration if a Terraform, Dockerfile, Kubernetes/Helm or CloudFormation file changed (Trivy). Findings send Claude back to fix them. |
 | **Commit gate** (PreToolUse hook) | Before any `git commit` by Claude, runs the full gate, including OWASP Dependency-Check and SpotBugs + FindSecBugs for Java. Findings, or a required tool that is missing, **block the commit**. |
-| **Command guard** | Blocks `curl \| sh`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. |
+| **Command guard** | Covers the Bash, Monitor and PowerShell tools. Blocks `curl \| sh`, `irm \| iex`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. |
 | **File guard** (PreToolUse hook) | Claude cannot read `.env` files, private keys, Terraform state or cloud, SSH and registry credentials, and cannot edit the exceptions register, gitleaks config, the recorded architecture baseline, Claude Code settings or installed plugins. It also blocks turning the plugin off from the shell. A plugin cannot ship deny rules, so this hook enforces them wherever the plugin is installed. |
 | **`/secure-coding:security-audit`** | Full audit of the repository: fixes what is safe to fix, documents the rest, and writes `SECURITY_AUDIT_REPORT.md`. |
 | **`/secure-coding:security-architecture`** | Writes a security architecture document from the README, architecture diagrams, observability specs and infrastructure code, using a template aligned to the GovTech SSP (IM8 Reform) control families. Each claim cites a source, and changes from the agreed baseline architecture are listed with their security impact. |
@@ -27,7 +29,9 @@ testing or security review.
 
 ### 1. Install the scanners
 
-The plugin never installs anything itself. Install the tools once with [Homebrew](https://brew.sh):
+The plugin never installs anything itself. Install the tools once.
+
+**macOS**, with [Homebrew](https://brew.sh):
 
 ```bash
 git clone https://github.com/piyushppd/claude-code-secure-coding.git
@@ -36,7 +40,24 @@ brew bundle --file=templates/Brewfile        # jq, gitleaks, uv, node, trivy, Ja
 uv tool install pip-audit && uv tool install bandit && uv tool install ruff
 ```
 
-Only Java projects need `openjdk@21`, `maven` and `gradle`; remove those lines from the Brewfile if you don't use Java.
+**Windows**, in PowerShell, with winget. Git for Windows is required, because the hooks run in its Git Bash:
+
+```powershell
+winget install --exact --id Git.Git
+winget install --exact --id jqlang.jq
+winget install --exact --id Gitleaks.Gitleaks
+winget install --exact --id astral-sh.uv
+winget install --exact --id OpenJS.NodeJS.LTS
+winget install --exact --id AquaSecurity.Trivy
+# open a new PowerShell window, then:
+uv tool install pip-audit; uv tool install bandit; uv tool install ruff
+```
+
+If your organisation blocks winget, install the same tools from your software centre, Scoop or Chocolatey: the plugin
+looks in all of their folders and on `PATH`.
+
+Only Java projects need `openjdk@21`, `maven` and `gradle`; remove those lines from the Brewfile if you don't use Java. On Windows, install
+a JDK 21 and use the project's Maven or Gradle wrapper.
 `trivy` is required in any repository with Terraform, Dockerfiles, Kubernetes or Helm manifests, CloudFormation, or a
 Go, Rust, .NET, Ruby, PHP, Dart, Swift, CocoaPods, Elixir or Conan lockfile: if those files are present and Trivy is
 missing, the gate reports **BLOCKED**. Commit the lockfile (`Cargo.lock`, `Gemfile.lock`, `composer.lock`,
@@ -44,14 +65,14 @@ missing, the gate reports **BLOCKED**. Commit the lockfile (`Cargo.lock`, `Gemfi
 
 ### 2. Install the plugin
 
-In Terminal:
+In Terminal (macOS) or PowerShell (Windows):
 
 ```bash
 claude plugin marketplace add https://github.com/piyushppd/claude-code-secure-coding.git
 claude plugin install secure-coding@secure-coding-tools
 ```
 
-Use the full HTTPS URL. The short `owner/repo` form can fall back to SSH, which fails on a Mac that has never connected to
+Use the full HTTPS URL. The short `owner/repo` form can fall back to SSH, which fails on a computer that has never connected to
 GitHub over SSH. Then restart Claude Code (or run `/reload-plugins`).
 
 ### 3. Check it works
@@ -148,7 +169,7 @@ sections, key threats, gaps and sources. Needs Python 3.9 or later; no other too
 - **Your own template.** Save it as `docs/security-architecture-template.md` or name it when you run the command. Start
   from [the built-in one](plugins/secure-coding/architecture/security-architecture-template.md). Keep `## ` headings and
   six-column control rows, because the check reads them.
-- **What leaves your Mac.** The helper script makes no network calls. Claude reads the files through your normal Claude
+- **What leaves your computer.** The helper script makes no network calls. Claude reads the files through your normal Claude
   Code session, so use it only on material your organisation allows in that session. Files that may hold secrets are
   skipped. The finished document describes your defences and weaknesses: do not put it in a public repository.
 
@@ -170,7 +191,7 @@ a new architecture, a person deletes that file and runs the command again. The c
 
 ## Optional: Semgrep in the full audit
 
-When `semgrep` is installed (`brew install semgrep`), `/secure-coding:security-audit` also runs it across every
+When `semgrep` is installed (`brew install semgrep`, or `uv tool install semgrep` on Windows), `/secure-coding:security-audit` also runs it across every
 language in the repository, which covers languages the per-language SAST tools do not (Go, C#, PHP, Ruby …).
 It never runs in the Stop hook or the commit gate.
 
@@ -238,7 +259,7 @@ uv run $T/ai_triage.py .security-audit/findings.sarif --backend claude-cli \
   Semgrep is installed, its findings from the audit go to triage with no extra step.
 - **Backends.** `claude-cli` uses your Claude Code sign-in through `claude -p` (no tools, hooks off, empty working
   folder). `api` uses the Anthropic API (`ant auth login` or `ANTHROPIC_API_KEY`). Default model `claude-opus-5-5`.
-- **What leaves your Mac.** The rule, its message and numbered source lines around the finding (the whole file when it
+- **What leaves your computer.** The rule, its message and numbered source lines around the finding (the whole file when it
   is under 300 lines). With `--with-helpers`, also other source files from the repository (below). Secret spans flagged by gitleaks or by the audit's Semgrep rules for
   hardcoded credentials are masked first, also when another finding in the same file is sent, and secrets are never copied into the SARIF.
   Do not run it on code your organisation does not allow to be sent to Claude.
@@ -273,6 +294,9 @@ The plugin alone is opt-in: a developer can disable it. To make it mandatory on 
 your MDM, for example as a configuration profile or a script. It force-enables the plugin, adds the deny rules, and turns
 off bypass-permissions mode. Check with `/status`: it shows `Enterprise managed settings`.
 
+On Windows, put the same file at `C:\Program Files\ClaudeCode\managed-settings.json` (writable by administrators only),
+or deliver the JSON through Intune or Group Policy as the `Settings` value under `HKLM\SOFTWARE\Policies\ClaudeCode`.
+
 For stricter control, add `"allowManagedHooksOnly": true` (only managed and force-enabled plugin hooks run) and
 `"allowManagedPermissionRulesOnly": true` (only managed permission rules apply). Pilot these first, because they
 override teams' own settings.
@@ -296,12 +320,26 @@ override teams' own settings.
 |---|---|
 | Adding or updating the marketplace fails with an SSH error such as `Host key verification failed` | Run `claude plugin marketplace remove secure-coding-tools` if it is already listed, then add it again with the full HTTPS URL (step 2) and install the plugin. |
 | `Not updated: GitHub didn't say whether this is still the same repository` | Waiting does not help. This repository uses SHA-256 commit ids, and Claude Code (seen in 2.1.356 and 2.1.358) fails its safety check on such repositories whenever there is a new version. Remove, add and install again (see Update or remove). |
-| Gate says **BLOCKED: … unavailable** | Install the named tool (step 1). Claude Code launched from the Dock may not see your shell PATH; the hooks also look in `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`. |
+| Gate says **BLOCKED: … unavailable** | Install the named tool (step 1). Claude Code launched from the Dock may not see your shell PATH; the hooks also look in `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`, and on Windows in the uv, winget, Scoop and Chocolatey folders. |
+| Windows: every command and file access is blocked with `failed; blocking because onFailure is "block"` | Claude Code cannot find Git Bash. Install Git for Windows, or set `CLAUDE_CODE_GIT_BASH_PATH` to its `bash.exe`, then start a new session. The plugin blocks on purpose when its guard cannot run. |
 | ESLint reported as unavailable | Add `eslint` and `eslint-plugin-security` as devDependencies and the `eslint.config.mjs` template. |
 | Dependency-Check error | Set `NVD_API_KEY`, and let the first database download finish. |
 | `trivy config error` | Trivy downloads its checks bundle (and, for dependencies, its vulnerability database) from `mirror.gcr.io` or `ghcr.io` on first use. Allow those hosts, or point Trivy at an internal mirror (`--checks-bundle-repository`, `--db-repository`). |
 | Too many `security/detect-object-injection` findings | Review them; suppress confirmed false positives inline with a `[SECURITY-TRADEOFF]` note. |
 | Commit blocked by an old, unrelated issue | The gate scans all uncommitted changes. Fix it, or commit the unrelated change separately. |
+
+## Windows notes
+
+- **Automatic:** the operating system, the scanner folders, `C:\` paths in all their spellings, and the PowerShell tool,
+  which Claude uses by default on Windows for claude.ai and Console accounts.
+- **Not automatic:** Git for Windows must be installed. Without Git Bash the hooks cannot start, and the plugin then
+  blocks Claude's commands and file access rather than letting them through unchecked.
+- **Slower than on macOS:** Git Bash starts programs more slowly. On a GitHub Windows machine the guards added about a
+  second per call and the commit gate about five seconds in a very small repository.
+- **Deny rules:** a deny rule for Bash in your settings, such as those in `project-claude-settings.json` and
+  `managed-settings.json`, makes Claude Code turn its PowerShell tool off, and Claude then uses Git Bash.
+- **WSL** counts as Linux: install the plugin and the scanners inside WSL.
+- **Not yet tested on Windows:** the Java scanners and SonarQube.
 
 ## Repository layout
 
@@ -309,17 +347,17 @@ override teams' own settings.
 .claude-plugin/marketplace.json        marketplace "secure-coding-tools"
 plugins/secure-coding/
   .claude-plugin/plugin.json           plugin manifest
-  hooks/hooks.json                     SessionStart, PreToolUse (Bash and file tools) and Stop hooks
-  bin/                                 security-audit.sh (the scanner) and the hook scripts
+  hooks/hooks.json                     SessionStart, PreToolUse (shell and file tools) and Stop hooks
+  bin/                                 security-audit.sh (the scanner), the hook scripts and platform.sh (operating system detection)
   skills/security-audit/SKILL.md       /secure-coding:security-audit
   skills/security-architecture/SKILL.md  /secure-coding:security-architecture
   architecture/                        document template and arch_doc.py (sources, draw.io reader, baseline, checks)
   standards/secure-coding-standards.md the standards loaded every session
   triage/                              sarif_normalize.py (any scanner to SARIF) and ai_triage.py (Claude triage)
 evals/semgrep-owasp-benchmark/         precision and recall of Semgrep and of AI triage on the OWASP Benchmark
-managed/managed-settings.json          optional MDM enforcement (macOS)
+managed/managed-settings.json          optional enforcement by IT (macOS and Windows)
 templates/                             per-repository files and the Brewfile
-tests/                                 offline tests (CI on macOS and Linux), triage and architecture unit tests and the Dependency-Check end-to-end test
+tests/                                 offline tests (CI on macOS, Windows and Linux), claude-e2e (the plugin in the real Claude Code CLI), triage and architecture unit tests and the Dependency-Check end-to-end test
 ```
 
 ## Design choices
@@ -346,9 +384,14 @@ tests/                                 offline tests (CI on macOS and Linux), tr
 
 - **macOS** (Apple silicon, stock bash 3.2), 16 Dec 2026: secret scan, Python, npm 11, pnpm 12, Yarn 1.22 and Yarn 4
   projects and workspaces, Maven and Gradle projects, with planted secrets, vulnerable dependencies and injection flaws.
+- **Windows** (GitHub-hosted, Git Bash 5.3), 29 Dec 2026: the plugin in Claude Code 2.1.358 with a scripted model, and one full
+  audit with gitleaks and Trivy installed by winget, pip-audit, Bandit, Ruff and Semgrep installed by uv, npm audit and
+  ESLint, with planted problems that each scanner reported. Not yet used in daily work on a developer's Windows PC.
 - **Plugin**: validated with `claude plugin validate` and loaded with Claude Code 2.1.351 (skill, hooks, and the
   standards injected inline at session start), 17 Dec 2026.
-- **CI**: `tests/run-tests.sh` (gate, hooks and standards size, offline) on macOS and Linux;
+- **CI**: `tests/run-tests.sh` (gate, hooks and standards size, offline) on macOS, Windows (Git Bash) and Linux;
+  `tests/claude-e2e/run.py` starts the real Claude Code CLI with the plugin on all three, plays the model from a script, and
+  checks that reading secrets, protected edits, a force push and a commit holding a secret are blocked;
   `dependency-check.yml` runs Dependency-Check end to end with the `NVD_API_KEY` secret; `tests/test_triage.py` checks
   the SARIF normaliser, secret masking, helper lookup, suppressions and eval scoring with the model stubbed.
 - **Trivy 0.77.0 and Semgrep 1.190.0** (Linux, 21 Dec 2026): IaC findings in a Dockerfile and a Kubernetes manifest,
@@ -359,7 +402,6 @@ tests/                                 offline tests (CI on macOS and Linux), tr
 
 ## Roadmap
 
-- Windows support (Git Bash or PowerShell hooks).
 - AI triage evals for gitleaks and SonarQube, once labelled samples exist; an eval of `--with-helpers`.
 
 ## License

@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -148,8 +149,13 @@ def iter_findings(log: dict):
 
 # --------------------------------------------------------------------------- context
 
+def norm(path: str) -> str:
+    """Forward slashes on every platform, as in git and SARIF, so that paths from different tools compare equal."""
+    return os.path.normpath(path).replace(os.sep, "/")
+
+
 def resolve_path(src_root: str, uri: str) -> str:
-    u = re.sub(r"^file://", "", uri)
+    u = re.sub(r"^file://(/(?=[A-Za-z]:))?", "", uri)
     return u if os.path.isabs(u) else os.path.join(src_root, u)
 
 
@@ -185,7 +191,7 @@ def sensitive_by_file(findings: list) -> dict:
     out: dict = {}
     for f in findings:
         if f.sensitive and not f.historic:
-            out.setdefault(os.path.normpath(f.uri), []).append(f)
+            out.setdefault(norm(f.uri), []).append(f)
     return out
 
 
@@ -223,7 +229,8 @@ IMPORT_LINE = re.compile(r"^\s*(import|from|using|package)\b|\brequire\(")
 def tracked_files(src_root: str) -> list:
     """Paths git tracks under src_root. Untracked and ignored files are never offered as helpers."""
     try:
-        p = subprocess.run(["git", "ls-files", "-z"], cwd=src_root, capture_output=True, text=True, check=False)
+        p = subprocess.run(["git", "ls-files", "-z"], cwd=src_root, capture_output=True, encoding="utf-8",
+                           errors="surrogateescape", check=False)
     except OSError:
         return []
     return [x for x in p.stdout.split("\0") if x] if p.returncode == 0 else []
@@ -248,7 +255,7 @@ def _python_refs(lines: list, uri: str, files: set):
                 bases.append(d)
         for base in bases:
             for cand in (f"{rel}.py", f"{rel}/__init__.py"):
-                path = os.path.normpath(os.path.join(base, cand))
+                path = norm(os.path.join(base, cand))
                 if path in files:
                     return path
         return None
@@ -269,7 +276,7 @@ def _python_refs(lines: list, uri: str, files: set):
 def _js_refs(lines: list, uri: str, files: set):
     text = "\n".join(lines)
     for m in re.finditer(r"""([\w$*{},\s]*?)(?:from\s*|=\s*require\(\s*)["'](\.{1,2}/[^"']+)["']""", text):
-        base = os.path.normpath(os.path.join(os.path.dirname(uri), m.group(2)))
+        base = norm(os.path.join(os.path.dirname(uri), m.group(2)))
         stem = re.sub(r"\.[mc]?jsx?$", "", base)  # TypeScript imports ./x.js for x.ts
         path = next((c for c in [base] + [b + e for b in (stem, base + "/index") for e in LANG_EXTS["js"]]
                      if c in files), None)
@@ -298,7 +305,7 @@ def _type_refs(lines: list, uri: str, files: set, exts: tuple):
 def find_helpers(src_root: str, f: Finding, files: set) -> list:
     """Tracked files that define what the flagged file uses, those used closest to the flagged line first."""
     path = resolve_path(src_root, f.uri)
-    uri = os.path.relpath(path, src_root)
+    uri = norm(os.path.relpath(path, src_root))
     lang = next((k for k, v in LANG_EXTS.items() if os.path.splitext(uri)[1] in v), None)
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
@@ -333,7 +340,7 @@ def build_helpers(src_root: str, f: Finding, files: set, secrets: dict) -> str:
     try:
         with open(resolve_path(src_root, f.uri), encoding="utf-8", errors="replace") as fh:
             own = fh.read().splitlines()
-        hidden.update(*(flagged_secrets(own, x) for x in [f, *secrets.get(os.path.normpath(f.uri), [])]))
+        hidden.update(*(flagged_secrets(own, x) for x in [f, *secrets.get(norm(f.uri), [])]))
     except OSError:
         pass
     out, skipped, left, sent = [], [], MAX_HELPER_LINES, 0
@@ -427,11 +434,23 @@ class ApiBackend:
         return out
 
 
+def find_claude(name: str) -> str:
+    """The program to start. On Windows, npm adds a claude.cmd, and cmd.exe would garble the JSON arguments: use the .exe."""
+    path = shutil.which(name) or name
+    if not path.lower().endswith((".cmd", ".bat")):
+        return path
+    exe = os.path.join(os.path.dirname(path), "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+    if os.path.isfile(exe):
+        return exe
+    raise RuntimeError(f"{path} is a batch file and claude.exe was not found next to it. Install Claude Code with the "
+                       "native Windows installer, or use --backend api.")
+
+
 class ClaudeCliBackend:
     """`claude -p` with the user's Claude Code sign-in: no tools, no hooks, no MCP, empty working directory."""
 
     def __init__(self, model: str, effort: str, claude_bin: str = "claude"):
-        self.model, self.effort, self.bin = model, effort, claude_bin
+        self.model, self.effort, self.bin = model, effort, find_claude(claude_bin)
         self.cwd = tempfile.mkdtemp(prefix="ai-triage-")
 
     def __call__(self, prompt: str) -> dict:
@@ -439,8 +458,8 @@ class ClaudeCliBackend:
                "--json-schema", json.dumps(VERDICT_SCHEMA), "--system-prompt", SYSTEM_PROMPT,
                "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
                "--effort", self.effort, "--settings", json.dumps({"disableAllHooks": True})]
-        p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, cwd=self.cwd, timeout=600,
-                           check=False)
+        p = subprocess.run(cmd, input=prompt, capture_output=True, encoding="utf-8", errors="replace",
+                           cwd=self.cwd, timeout=600, check=False)
         if p.returncode != 0:
             raise RuntimeError(f"claude -p failed (rc={p.returncode}): {p.stderr.strip()[:300]}")
         env = json.loads(p.stdout)
@@ -473,14 +492,14 @@ def triage(log: dict, src_root: str, backend, model: str, workers: int = 4, cach
     every = list(iter_findings(log))
     secrets = sensitive_by_file(every)
     findings = [f for f in every if only is None or (f.run, f.index) in only]
-    files = {os.path.normpath(x) for x in tracked_files(src_root)} if with_helpers else set()
+    files = {norm(x) for x in tracked_files(src_root)} if with_helpers else set()
     if with_helpers and not files:
         print("  --with-helpers: no git-tracked files under --src-root; only flagged files are sent", file=sys.stderr)
     results: dict = {}
     todo = []
     for f in findings:
         alias = uri_alias(f.uri) if uri_alias else None
-        prompt = build_prompt(f, build_context(src_root, f, alias, secrets.get(os.path.normpath(f.uri))), alias,
+        prompt = build_prompt(f, build_context(src_root, f, alias, secrets.get(norm(f.uri))), alias,
                               build_helpers(src_root, f, files, secrets) if files else "")
         key = cache_key(model, prompt)
         if key in cache:
@@ -583,6 +602,9 @@ def make_backend(name: str, model: str, effort: str):
 
 
 def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if os.name == "nt" and hasattr(stream, "reconfigure"):  # Windows pipes default to a legacy code page
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("sarif", help="input SARIF (from sarif_normalize.py or a scanner)")
     ap.add_argument("--src-root", default=".", help="directory the SARIF paths are relative to")

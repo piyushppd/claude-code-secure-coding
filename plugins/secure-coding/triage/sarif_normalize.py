@@ -46,7 +46,7 @@ def _location(uri: str, start_line: int | None, end_line: int | None = None,
             region["startColumn"] = int(start_col)
         if end_col:
             region["endColumn"] = int(end_col)
-    loc = {"physicalLocation": {"artifactLocation": {"uri": uri}}}
+    loc = {"physicalLocation": {"artifactLocation": {"uri": _slashes(uri)}}}
     if region:
         loc["physicalLocation"]["region"] = region
     return loc
@@ -59,9 +59,14 @@ def _run(tool: str, rules: dict, results: list, version: str | None = None) -> d
     return {"tool": {"driver": driver}, "results": results}
 
 
+def _slashes(path: str) -> str:
+    """Windows scanners print folder\\file; SARIF, and the secret masking in ai_triage.py, use folder/file."""
+    return path.replace("\\", "/") if os.name == "nt" else path
+
+
 def _gitleaks_path(path: str) -> str:
     # The full audit scans a temporary copy that is gone by now: point at the real file instead.
-    return path.split("/.security-audit/snapshot/", 1)[-1]
+    return _slashes(path).split("/.security-audit/snapshot/", 1)[-1]
 
 
 def from_gitleaks_json(data: list) -> dict:
@@ -239,6 +244,9 @@ def normalize(paths: list) -> dict:
 
 
 def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if os.name == "nt" and hasattr(stream, "reconfigure"):  # Windows pipes default to a legacy code page
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--input", "-i", action="append", default=[], help="scanner output file (repeatable)")
     ap.add_argument("--audit-dir", help="read the plugin's audit output directory, e.g. .security-audit")

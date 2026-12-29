@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
-# hook-pretooluse-bash.sh - Claude Code PreToolUse hook for the Bash tool
+# hook-pretooluse-bash.sh - Claude Code PreToolUse hook for the tools that run
+# commands: Bash, Monitor and, on Windows, PowerShell
 #
 # 1. Guard: denies commands that managed permission rules cannot reliably
 #    match inside pipes or compound commands (curl|sh, sudo, scan bypasses,
@@ -12,8 +13,7 @@
 # =============================================================================
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# GUI-launched sessions (macOS apps) may not inherit the shell's PATH.
-export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+. "$HERE/platform.sh" || exit 2   # sets PLATFORM and PATH
 INPUT="$(cat)"
 # Without jq the command cannot be read, so nothing could be checked: fail closed.
 if ! command -v jq >/dev/null 2>&1; then
@@ -21,6 +21,7 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 2
 fi
 CMD="$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)"
+TOOL="$(printf '%s' "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)"
 CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)"
 [ -n "$CMD" ] || exit 0
 
@@ -30,20 +31,34 @@ deny() {
   exit 0
 }
 
-# Normalise whitespace for matching.
-C="$(printf '%s' "$CMD" | tr '\n\t' '  ' | tr -s ' ')"
+# Normalise whitespace for matching, and join continued lines (backslash in Bash, backtick in PowerShell).
+C="${CMD//$'\r'/}"; C="${C//\\$'\n'/ }"; [ "$TOOL" = PowerShell ] && C="${C//\`$'\n'/ }"
+C="$(printf '%s' "$C" | tr '\n\t' '  ' | tr -s ' ')"
 
 # --- 1. Guard ----------------------------------------------------------------
 # Regexes live in variables: bash needs that for [;&|] inside [[ =~ ]].
-S='[[:space:]]'; NS='[^;&|]*'; START='(^|[;&|(]'"$S"'*)'
+S='[[:space:]]'; NS='[^;&|]*'; START='(^|[;&|({]'"$S"'*)'
+GIT="git(\\.exe)?[\"']?"; WRITERS='rm|mv|cp|truncate|shred|tee|dd|ln'
 check() { [[ "$C" =~ $1 ]] && deny "Blocked by security policy: $2"; return 0; }
+if [ "$TOOL" = PowerShell ] || [[ "$C" =~ (powershell|pwsh) ]]; then
+  shopt -s nocasematch   # PowerShell ignores case
+  FETCH='(iwr|irm|curl|wget|Invoke-WebRequest|Invoke-RestMethod|DownloadString|DownloadFile|Start-BitsTransfer)'
+  check "(${FETCH}[^;]*\|${S}*(iex|Invoke-Expression)|(^|[^[:alnum:]-])(iex|Invoke-Expression)[^[:alnum:]-].*${FETCH})" \
+    "running a downloaded script. Install tools yourself (see the guide)."
+  check "(-Verb${S}+[\"']?RunAs|(^|[;&|({\"']${S}*)(runas|gsudo)(\.exe)?${S})" \
+    "privilege escalation is not allowed for the coding agent."
+  WRITERS="$WRITERS|del|erase|rd|rmdir|ri|mi|ci|ni|sc|ac|clc|rni|ren|move|copy|(Remove|Move|Copy|Rename|New|Clear|Set)-(Item|Content)|Add-Content|Out-File|Tee-Object"
+  RE_PROTECTED='(\.claude(/|\\)(settings(\.local)?\.json|plugins)|\.security-audit|SECURITY_AUDIT_REPORT\.md|\.security-exceptions\.tsv|\.gitleaks\.toml|\.gitleaksignore|\.semgrepignore|\.trivyignore|architecture-baseline\.json)'
+  [[ "$C" =~ $RE_PROTECTED ]] && check "IO\.File\]::(Write|Append|Delete|Move|Copy|Replace|Create)" \
+    "protected security files are not changed through the shell. Ask a human."
+fi
 check "(curl|wget)${NS}\|${S}*(sudo${S}+)?(ba|z|da|k)?sh(${S}|\$)" \
-  "piping a download into a shell. Install tools with Homebrew yourself (see the guide)."
+  "piping a download into a shell. Install tools yourself (see the guide)."
 check "${START}(sudo|su|doas)${S}" \
   "privilege escalation (sudo/su) is not allowed for the coding agent."
-check "git${S}+commit${NS}(--no-verify|${S}-[a-zA-Z]*n[a-zA-Z]*(${S}|\$))" \
+check "${GIT}${S}+commit${NS}(--no-verify|${S}-[a-zA-Z]*n[a-zA-Z]*(${S}|\$))" \
   "--no-verify / -n would skip the pre-commit security checks."
-check "git${S}+push${NS}(--force|${S}-f(${S}|\$)|--mirror)" \
+check "${GIT}${S}+push${NS}(--force|${S}-f(${S}|\$)|--mirror)" \
   "force push. Ask a human."
 check "(terraform|tofu|terragrunt)${S}+(apply|destroy|import|state${S}+(rm|mv|push))" \
   "infrastructure changes go through the CodeBuild pipeline, not the coding agent."
@@ -53,30 +68,39 @@ check "(npm|pnpm|yarn)${S}+publish|twine${S}+upload|mvn${S}${NS}${S}deploy(${S}|
   "publishing packages is a release step for humans."
 check "(gitleaks|bandit|pip-audit|semgrep|trivy|npm${S}+audit)${NS}(--exit-code[[:space:]=]+0|--no-fail|--exit-zero|\|\|${S}*true)" \
   "security scanners must not be run in a mode that hides failures."
-check "claude${S}+plugins?${S}+(disable|uninstall|remove|rm)(${S}|\$)" \
+check "claude(\\.exe|\\.cmd)?${S}+plugins?${S}+(disable|uninstall|remove|rm)(${S}|\$)" \
   "turning off the security plugin is a decision for a human, not the coding agent."
 if [[ "$C" =~ \.claude(/|\\)(settings(\.local)?\.json|plugins) ]]; then
-  check "(${START}(rm|mv|cp|truncate|shred|tee|dd|ln)${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*\.claude)" \
+  check "(${START}(${WRITERS})${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*\.claude)" \
     "Claude Code settings and installed plugins are not changed through the shell. Ask a human."
 fi
 if [[ "$C" =~ (\.security-audit|SECURITY_AUDIT_REPORT\.md|\.security-exceptions\.tsv|\.gitleaks\.toml|\.gitleaksignore|\.semgrepignore|\.trivyignore) ]]; then
-  check "(${START}(rm|mv|cp|truncate|shred|tee|dd)${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*(\.security-audit|SECURITY_AUDIT_REPORT|security-exceptions|gitleaks|semgrepignore|trivyignore))" \
+  check "(${START}(${WRITERS})${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*(\.security-audit|SECURITY_AUDIT_REPORT|security-exceptions|gitleaks|semgrepignore|trivyignore))" \
     "security reports, the exceptions register and scanner config are not changed through the shell. Record findings in SECURITY_AUDIT_REPORT.md with the Edit tool; exceptions are added by a human reviewer."
 fi
 if [[ "$C" =~ architecture-baseline\.json ]]; then
-  check "(${START}(git${S}+)?(rm|mv|cp|truncate|shred|tee|dd)${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*architecture-baseline)" \
+  check "(${START}(git${S}+)?(${WRITERS})${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*architecture-baseline)" \
     "the recorded architecture baseline is replaced by a human, not the coding agent."
 fi
 
 # --- 2. Commit gate ----------------------------------------------------------
 # Matches git with any global options (-c, -C, --no-pager ...), an env prefix or a full path. A false match only costs a scan.
-RE_COMMIT="(^|[^[:alnum:]_-])git(${S}+(-[cC]${S}+[^[:space:]]+|--?[^[:space:]]+))*${S}+commit(${S}|[;&|)]|\$)"
+shopt -u nocasematch   # git options differ by case: -c sets a value, -C a folder
+G="[gG][iI][tT](\\.[eE][xX][eE])?[\"']?"
+ARG="(\"[^\"]*\"|'[^']*'|[^[:space:];&|\"'])+"   # one argument, quoted or not: folder names can hold spaces
+RE_COMMIT="(^|[^[:alnum:]_-])${G}(${S}+(-[cC]${S}+${ARG}|--?${ARG}))*${S}+commit(${S}|[;&|)}\"']|\$)"
+target_dir() { # target_dir ARGUMENT -> sets DIR to that folder, relative to DIR
+  local t="${1//[\"\']/}"
+  case "$t" in "~") t="${HOME:-}" ;; "~/"*) t="${HOME:-}/${t:2}" ;; esac
+  case "$t" in /*|\\*|[A-Za-z]:*) DIR="$t" ;; *) DIR="$DIR/$t" ;; esac
+}
 if [[ "$C" =~ $RE_COMMIT ]]; then
   # Scan the repository the commit goes to: `git -C DIR`, a leading `cd DIR &&`, or the current directory.
-  DIR="${CWD:-${CLAUDE_PROJECT_DIR:-$PWD}}"; T=""
-  RE_C="git${S}+-C${S}+([^[:space:]]+)"; RE_CD="^${S}*cd${S}+([^[:space:];&|]+)${S}*(&&|;)"
-  if [[ "$C" =~ $RE_CD ]]; then T="${BASH_REMATCH[1]}"; T="${T//[\"\']/}"; [[ "$T" == /* || "$T" == [A-Za-z]:* ]] && DIR="$T" || DIR="$DIR/$T"; fi
-  if [[ "$C" =~ $RE_C ]]; then T="${BASH_REMATCH[1]}"; T="${T//[\"\']/}"; [[ "$T" == /* || "$T" == [A-Za-z]:* ]] && DIR="$T" || DIR="$DIR/$T"; fi
+  DIR="${CWD:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+  RE_C="${G}${S}+-C${S}+(${ARG})"
+  RE_CD="^${S}*([cC][dD]|[sS][eE][tT]-[lL][oO][cC][aA][tT][iI][oO][nN]|[pP][uU][sS][hH][dD])(${S}+-(Literal)?Path)?${S}+(${ARG})${S}*(&&|;)"
+  if [[ "$C" =~ $RE_CD ]]; then target_dir "${BASH_REMATCH[4]}"; fi
+  if [[ "$C" =~ $RE_C ]]; then target_dir "${BASH_REMATCH[2]}"; fi
   git -C "$DIR" rev-parse --show-toplevel >/dev/null 2>&1 || DIR="${CLAUDE_PROJECT_DIR:-$PWD}"
   export CLAUDE_PROJECT_DIR="$DIR"
   ROOT="$(git -C "$DIR" rev-parse --show-toplevel 2>/dev/null || echo "$DIR")"

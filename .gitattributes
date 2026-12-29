@@ -1,3 +1,4 @@
-# Scripts must keep LF endings or bash cannot run them.
+# Scripts must keep LF endings or bash cannot run them. The standards are read into Claude's context as they are.
 *.sh text eol=lf
 *.py text eol=lf
+plugins/**/*.md text eol=lf

@@ -13,6 +13,9 @@ result; a complete-looking one with guesses is not.
 
 Arguments from the user: `$ARGUMENTS`. The default output is `docs/security-architecture.md`.
 
+**On Windows**, run this skill's commands with the Bash tool (Git Bash), not PowerShell. If `python3` is missing or opens the
+Microsoft Store, use `python` instead.
+
 ## 1. Before reading
 
 - Reading files sends their content to Claude through the user's normal Claude Code session. If a README or document
