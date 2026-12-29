@@ -27,7 +27,7 @@ jobs:
           printf '{"name":"x","version":"1.0.0","dependencies":{"minimist":"0.0.8"}}' > web/package.json; (cd web; npm install --package-lock-only --silent; npm i -D eslint @eslint/js eslint-plugin-security --silent; echo 'eval(process.argv[2]);' > a.js; cp "$GITHUB_WORKSPACE/templates/eslint.config.mjs" .)
           printf 'module x\n\ngo 1.22\n\nrequire golang.org/x/net v0.1.0\n' > go.mod
           printf 'aws_key = "%s%s"\n' AKIA Q3ZXN7PLW5RTY2KD > src/leak.txt
-          bash "$GITHUB_WORKSPACE/plugins/secure-coding/bin/security-audit.sh" --scope full; echo "rc=$?"
+          bash "$GITHUB_WORKSPACE/plugins/secure-coding/bin/security-audit.sh" --scope full || echo "rc=$?"
           cat SECURITY_AUDIT_REPORT.md; tail -n 5 .security-audit/*.log
           python3 "$GITHUB_WORKSPACE/plugins/secure-coding/triage/sarif_normalize.py" --audit-dir .security-audit | grep '"uri"'
           npm install -g @anthropic-ai/claude-code@2.1.358 >/dev/null; python3 -c "import sys;sys.path.insert(0,r'$(cygpath -m "$GITHUB_WORKSPACE")/plugins/secure-coding/triage');import ai_triage,shutil,subprocess;print(shutil.which('claude'));e=ai_triage.find_claude('claude');print(e);print(subprocess.run([e,'--version'],capture_output=True,text=True).stdout)"
