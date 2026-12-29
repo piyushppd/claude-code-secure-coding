@@ -38,6 +38,8 @@ NOW = [item("component", "web", zone="Public", technology="nginx"), item("compon
 
 
 class ArchDocTests(unittest.TestCase):
+    object_format = "sha1"
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -57,7 +59,7 @@ class ArchDocTests(unittest.TestCase):
                               check=True, capture_output=True, text=True).stdout.strip()
 
     def commit(self):
-        self.git("init", "-q")
+        self.git("init", "-q", "--object-format=" + self.object_format)
         self.git("add", "-A")
         self.git("commit", "-qm", "x")
         return self.git("rev-parse", "--short", "HEAD")
@@ -244,6 +246,8 @@ class ArchDocTests(unittest.TestCase):
         code, out = self.check(delta=self.delta_rows(ref))
         self.assertEqual(code, 0, out)
         self.assertIn("Changes from the baseline: 3", out)
+        full = f"2026-01-31, `{self.git('rev-parse', 'HEAD')}`"
+        self.assertEqual(self.check(delta=self.delta_rows(full))[0], 0)
         for row, column, value, message in ((0, None, None, "not explained: component:db (changed)"),
                                             (0, 1, "Added", "change should be Changed"),
                                             (0, 4, "Fine", "security impact must start with"),
@@ -282,6 +286,11 @@ class ArchDocTests(unittest.TestCase):
         code, out = self.check(delta=self.delta_rows("2026-01-31, uncommitted"))
         self.assertEqual(code, 1)
         self.assertIn("does not exist", out)
+
+
+class Sha256RepositoryTests(ArchDocTests):
+    """The same tests in a repository with 64-character commit ids, like this plugin's own."""
+    object_format = "sha256"
 
 
 if __name__ == "__main__":

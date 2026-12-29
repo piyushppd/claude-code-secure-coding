@@ -279,9 +279,15 @@ override teams' own settings.
 
 ## Update or remove
 
-- Update: `claude plugin marketplace update secure-coding-tools`, then
-  `claude plugin update secure-coding@secure-coding-tools`, and restart Claude Code. The update uses the URL the marketplace
-  was added with, so if you added it with the short form, remove and re-add it with the HTTPS URL (see Troubleshooting).
+- Update: remove the marketplace and install again, in Terminal, then restart Claude Code. This also uninstalls the plugin,
+  so do it between tasks; files in your repositories are not touched.
+  ```bash
+  claude plugin marketplace remove secure-coding-tools
+  claude plugin marketplace add https://github.com/piyushppd/claude-code-secure-coding.git
+  claude plugin install secure-coding@secure-coding-tools
+  claude plugin list        # shows the new version
+  ```
+  `claude plugin marketplace update` does not work for this plugin at present (see Troubleshooting).
 - Disable or remove: `/plugin`, then choose **secure-coding** and disable or uninstall it.
 
 ## Troubleshooting
@@ -289,6 +295,7 @@ override teams' own settings.
 | Symptom | Fix |
 |---|---|
 | Adding or updating the marketplace fails with an SSH error such as `Host key verification failed` | Run `claude plugin marketplace remove secure-coding-tools` if it is already listed, then add it again with the full HTTPS URL (step 2) and install the plugin. |
+| `Not updated: GitHub didn't say whether this is still the same repository` | Waiting does not help. This repository uses SHA-256 commit ids, and Claude Code (seen in 2.1.356 and 2.1.358) fails its safety check on such repositories whenever there is a new version. Remove, add and install again (see Update or remove). |
 | Gate says **BLOCKED: … unavailable** | Install the named tool (step 1). Claude Code launched from the Dock may not see your shell PATH; the hooks also look in `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`. |
 | ESLint reported as unavailable | Add `eslint` and `eslint-plugin-security` as devDependencies and the `eslint.config.mjs` template. |
 | Dependency-Check error | Set `NVD_API_KEY`, and let the first database download finish. |

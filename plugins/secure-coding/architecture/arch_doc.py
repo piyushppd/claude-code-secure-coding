@@ -463,7 +463,7 @@ def check_delta(root, doc, rows):
         if change != "Not built yet":
             if not re.search(r"\b\d{4}-\d{2}-\d{2}\b", when):
                 problems.append(f"{where} needs the date of the change")
-            commits = re.findall(r"`([0-9a-f]{7,40})`", when)
+            commits = re.findall(r"`([0-9a-f]{7,64})`", when)
             if not commits and "uncommitted" not in when.lower():
                 problems.append(f"{where} needs a commit in backticks, or the word uncommitted")
             for commit in commits:
