@@ -1,0 +1,32 @@
+# Report-only: the same offline tests on Windows under Git Bash, to show what would need fixing before Windows support.
+# Windows is not a supported platform yet. Keep this check out of the required checks, so a red result blocks no merge.
+# It covers the scripts only, not the plugin running inside Claude Code on Windows.
+name: windows (report only)
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    name: windows scripts (not supported yet)
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash   # Git Bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tool versions
+        run: bash --version | head -1; git --version; jq --version; python3 --version
+      # Each suite runs even if the one before it failed, so one run shows everything that breaks.
+      - name: Gate and hook tests
+        if: ${{ !cancelled() }}
+        run: bash tests/run-tests.sh
+      - name: AI triage, architecture and workflow template tests (offline, model stubbed)
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
