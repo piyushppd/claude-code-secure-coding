@@ -22,6 +22,7 @@ if [ "$PLATFORM" = windows ]; then
   add_dir "${HOME:-}" /.local/bin
   add_dir "${USERPROFILE:-}" /.local/bin
   add_dir "${LOCALAPPDATA:-}" /Microsoft/WinGet/Links
+  add_dir "${PROGRAMFILES:-}" /WinGet/Links
   add_dir "${USERPROFILE:-${HOME:-}}" /scoop/shims
   add_dir "${ProgramData:-${PROGRAMDATA:-}}" /chocolatey/bin
   # jq for Windows can end lines with CR LF, which would make ".env" look like another name.

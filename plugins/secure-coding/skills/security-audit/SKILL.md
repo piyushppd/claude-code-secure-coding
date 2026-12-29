@@ -10,6 +10,9 @@ allowed-tools: Read Grep Glob
 Run the organisation's security gate over the whole repository, act on the results, and leave a concise
 `SECURITY_AUDIT_REPORT.md` at the repository root.
 
+**On Windows**, run this skill's commands with the Bash tool (Git Bash), not PowerShell. If `python3` is missing or opens the
+Microsoft Store, use `python` instead.
+
 ## 1. Run the audit
 
 ```bash
@@ -39,7 +42,7 @@ the server, create tokens or install `sonar-scanner` yourself; tell the user how
 ## 2. If BLOCKED
 
 Tell the user which tool is unavailable and why (from the report's notes). Do not try to install it with sudo, brew,
-apt or `curl | sh`. Project-local fixes that use the project's own toolchain are fine when the user agrees, for example
+winget, apt or `curl | sh`. Project-local fixes that use the project's own toolchain are fine when the user agrees, for example
 `uv pip install pip-audit bandit ruff` into the existing `.venv`, or adding `eslint` and `eslint-plugin-security` as
 devDependencies with the config from the repository templates. Otherwise stop and report.
 
