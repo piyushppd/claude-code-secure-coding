@@ -153,7 +153,7 @@ TV_BAD='{"Results":[{"Target":"Dockerfile","Class":"config","Type":"dockerfile",
 tv() { echo "$2" > "$TV_DIR/$1.json"; echo "$3" > "$TV_DIR/$1.rc"; } # tv MODE JSON RC
 new_repo iac; printf 'FROM ubuntu:24.04\n' > Dockerfile; git add -A; git commit -qm docker
 SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "iac: Dockerfile without trivy is BLOCKED" 2 "$RC"
-has "iac: summary row" '\| IaC \| UNAVAILABLE \|' "$REP"; has "iac: install hint" 'brew install trivy' "$REP"
+has "iac: summary row" '\| IaC \| UNAVAILABLE \|' "$REP"; has "iac: install hint" '(brew install trivy|winget install AquaSecurity.Trivy)' "$REP"
 tv config "$TV_CLEAN" 0; audit full; ok "iac: clean passes" 0 "$RC"; has "iac: pass row" '\| IaC \| PASS \|' "$REP"
 has "iac: no telemetry or version check" 'disable-telemetry' "$TV_DIR/argv"
 has "iac: repo trivy.yaml and .trivyignore are not used" '--config .security-audit/trivy.yaml --ignorefile .security-audit/trivyignore' "$TV_DIR/argv"
