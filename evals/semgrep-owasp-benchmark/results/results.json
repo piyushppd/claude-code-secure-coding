@@ -3,12 +3,12 @@
     "semgrep_version": "1.190.0",
     "rules_commit": "bcee624f7732fd29d7fea9a3256a4aa9d3a9bbe3",
     "benchmark_commit": "86d670ff5ef683a73ba81926c7ba69412e77d364",
-    "date": "2026-12-21",
+    "date": "2026-12-29",
     "model": "claude-opus-5-5",
     "effort": "medium",
     "backend": "claude-cli",
     "seed": 20261221,
-    "prompt_version": "v1"
+    "prompt_version": "v2"
   },
   "semgrep": {
     "in_scope_findings": 1800,
@@ -394,8 +394,8 @@
       ]
     },
     "verdicts": {
-      "true_positive": 192,
-      "uncertain": 20,
+      "true_positive": 188,
+      "uncertain": 24,
       "false_positive": 88
     },
     "errors": 0,
@@ -499,35 +499,44 @@
     },
     "uncertain": {
       "share_of_sample": {
-        "value": 0.06666666666666667,
-        "k": 20,
+        "value": 0.08,
+        "k": 24,
         "n": 300,
         "ci95": [
-          0.04356717679698386,
-          0.10072379586772037
+          0.05434646978454494,
+          0.11627401141355302
         ]
       },
-      "real": 16,
-      "false": 4
+      "real": 20,
+      "false": 4,
+      "names_what_it_needs": {
+        "value": 1.0,
+        "k": 24,
+        "n": 24,
+        "ci95": [
+          0.8620194241710247,
+          1.0
+        ]
+      }
     },
     "decided": {
-      "count": 280,
+      "count": 276,
       "accuracy": {
         "value": 1.0,
-        "k": 280,
-        "n": 280,
+        "k": 276,
+        "n": 276,
         "ci95": [
-          0.9864656907232767,
+          0.9862722340066666,
           1.0
         ]
       },
       "true_positive_verdicts_right": {
         "value": 1.0,
-        "k": 192,
-        "n": 192,
+        "k": 188,
+        "n": 188,
         "ci95": [
-          0.9803841471883398,
-          0.9999999999999998
+          0.9799751461622506,
+          1.0
         ]
       },
       "false_positive_verdicts_right": {
