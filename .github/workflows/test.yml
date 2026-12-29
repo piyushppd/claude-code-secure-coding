@@ -11,7 +11,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        # Intel, not macos-latest: GitHub's arm64 macOS runners are often out of capacity, so a 30-second job waited
+        # 5 to 10 minutes or was cancelled at 15 before any step ran. Same macOS version and /bin/bash 3.2, and the
+        # scripts have no CPU-specific code. The label is pinned, so move it when GitHub retires the image.
+        os: [macos-26-intel, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
