@@ -148,6 +148,7 @@ def main():
         env.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{server.server_port}", ANTHROPIC_API_KEY="dummy-key-for-local-test",
                    CLAUDE_CONFIG_DIR=str(config), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", NO_PROXY="127.0.0.1",
                    CLAUDE_CODE_USE_POWERSHELL_TOOL="1" if WINDOWS else "0")
+        env.update(SECURE_CODING_AUDIT_DIR=str(tmp / "audit log"))
         cmd = [a.claude, "-p", "RUN-THE-SCRIPT", "--plugin-dir", str(plugin), "--model", "claude-sonnet-5-6",
                "--allowedTools", "Read,Write,Bash,PowerShell"]
         if a.debug:
@@ -169,6 +170,18 @@ def main():
         gate = last.partition("SECURITY GATE FAILED")[2]
         check("Stop: findings are sent back to Claude", bool(gate), "no gate message in the last request")
         check("Stop: the finding names the file", "| leak.txt |" in gate, gate[:600])
+        lines = [x for f in (tmp / "audit log").glob("agent-audit-*.jsonl") for x in f.read_text(encoding="utf-8").splitlines()]
+        log = [json.loads(x) for x in lines]
+        seen = {(e["claude_code"].get("tool_use_id"), e["event"]["action"]) for e in log}
+        for action in ("session-start", "session-end"):
+            check(f"audit log: {action}", (None, action) in seen, str(sorted(map(str, seen))))
+        for n, (name, _, _, want) in enumerate(Model.script):
+            expect = "tool-blocked" if want in (BLOCKED, GATE) else "tool-result"
+            other = "tool-result" if expect == "tool-blocked" else "tool-blocked"
+            got = {action for tool_id, action in seen if tool_id == f"toolu_{n:04d}"}
+            check(f"audit log: {name}: {expect}", {"tool-request", expect} <= got and other not in got, str(got))
+        check("audit log: no file content", not any("ordinary" in e.get("process", {}).get("command_line", "") for e in log)
+              and "hello-from-bash\\n" not in "".join(lines), "")
         if a.debug and (tmp / "debug.log").exists():
             print("\n".join(x for x in (tmp / "debug.log").read_text(errors="replace").splitlines() if "ook" in x)[-8000:])
         server.shutdown()

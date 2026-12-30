@@ -4,7 +4,7 @@
 # system and finds the scanners, so nothing has to be set up per platform.
 #
 # Sets PLATFORM (macos | linux | windows), extends PATH with the folders where
-# scanners are installed, and defines install_hint and norm_path.
+# scanners are installed, AUDIT_DIR (the agent audit log), and defines install_hint and norm_path.
 # Windows means Git Bash, which Claude Code uses to run these scripts there.
 # Runs on bash 3.2 (stock macOS).
 # =============================================================================
@@ -33,6 +33,9 @@ else
   PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:${HOME:-}/.local/bin"
 fi
 export PATH
+AUDIT_DIR="${SECURE_CODING_AUDIT_DIR:-${HOME:-}/.secure-coding/audit}"
+[ "$PLATFORM" = windows ] && AUDIT_DIR="${AUDIT_DIR//\\//}"
+case "$AUDIT_DIR" in "~/"*) AUDIT_DIR="${HOME:-}/${AUDIT_DIR:2}" ;; esac
 
 install_hint() { # install_hint TOOL -> how to install it on this platform
   case "$PLATFORM:$1" in
@@ -61,4 +64,8 @@ norm_path() { # norm_path PATH -> lower case, forward slashes and, on Windows, o
     case "$p" in /[a-z]/*) p="${p:1:1}:${p:2}" ;; esac
   fi
   printf '%s' "$p"
+}
+
+audit_event() { # audit_event EVENT GUARD REASON -> records it with the hook input in INPUT; never fails the guard
+  printf '%s' "$INPUT" | "$BASH" "$HERE/audit-log.sh" "$@" >/dev/null 2>&1 || true
 }
