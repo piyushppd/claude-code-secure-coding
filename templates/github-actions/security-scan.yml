@@ -42,7 +42,8 @@ env:
   # For a mirror, also set TRIVY_DB_REPOSITORY, TRIVY_JAVA_DB_REPOSITORY and TRIVY_CHECKS_BUNDLE_REPOSITORY here.
   SEMGREP_IMAGE: semgrep/semgrep@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402  # 1.190.0
   # EDIT: comma-separated registry ids, or paths to reviewed rule files in your repository (no semgrep.dev needed).
-  SEMGREP_RULES: p/owasp-top-ten
+  # The same default as the plugin on the laptop; keep both the same, so that skipping one scan lets nothing through.
+  SEMGREP_RULES: p/owasp-top-ten,p/default
 
 jobs:
   secrets:

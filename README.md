@@ -107,7 +107,7 @@ Copy what applies from `templates/` and commit it:
 | `gitleaks.toml` | `.gitleaks.toml` | Extends the default rules; allowlist only reviewed false positives. |
 | `security-exceptions.tsv` | `.security-exceptions.tsv` | Accepted-risk register (see below). |
 | `env.example` | `.env.example` | Names of required environment variables, never values. |
-| `pre-commit-config.yaml` | `.pre-commit-config.yaml` | gitleaks, Semgrep (OWASP Top 10) and Bandit on commits made by people, not only by Claude. Delete the Bandit block in non-Python repositories. |
+| `pre-commit-config.yaml` | `.pre-commit-config.yaml` | gitleaks, Semgrep (same rules as the plugin) and Bandit on commits made by people, not only by Claude. Delete the Bandit block in non-Python repositories. |
 
 Also commit your lockfiles, and add CODEOWNERS entries for `.security-exceptions.tsv`, `.gitleaks.toml`,
 `.gitleaksignore` and `.claude/settings.json` so a security reviewer approves changes to them.
@@ -305,7 +305,7 @@ The commit gate runs the same scan, because Claude can commit before its turn en
   |---|---|---|
   | `SECURE_CODING_SEMGREP` | `on` | `off` turns Semgrep off everywhere in the plugin. The report says `Semgrep: OFF`, and `SAST: NOT RUN` when nothing else scanned the code. |
   | `SECURE_CODING_FIX_ROUNDS` | `3` | Fix rounds per task, for all scanners. `0` only warns. Claude Code has its own limit on repeated rounds too. |
-  | `SEMGREP_RULES` | `p/owasp-top-ten,p/default` | Comma-separated registry ids, rule files or folders. The GitHub Actions and pre-commit templates use only `p/owasp-top-ten`, so they can report less. |
+  | `SEMGREP_RULES` | `p/owasp-top-ten,p/default` | Comma-separated registry ids, rule files or folders. The GitHub Actions and pre-commit templates have the same default; if you change one, change all three. |
 
 - **False positives are your decision.** About 30% of Semgrep's findings were false positives in [our Java
   benchmark](evals/semgrep-owasp-benchmark/README.md). Claude is told to explain a doubtful finding and not to silence it. If you agree, it adds
