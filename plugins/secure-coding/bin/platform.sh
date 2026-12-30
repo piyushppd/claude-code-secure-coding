@@ -42,7 +42,7 @@ install_hint() { # install_hint TOOL -> how to install it on this platform
     windows:jq) echo "winget install jqlang.jq" ;;
     windows:gitleaks) echo "winget install Gitleaks.Gitleaks" ;;
     windows:trivy) echo "winget install AquaSecurity.Trivy" ;;
-    windows:semgrep) echo "uv tool install semgrep" ;;
+    *:semgrep) echo "uv tool install semgrep" ;;
     windows:*) echo "see its website" ;;
     *) echo "brew install $1" ;;
   esac

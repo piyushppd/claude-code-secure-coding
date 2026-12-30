@@ -13,8 +13,8 @@ anything is committed.
 | Component | What it does |
 |---|---|
 | **Secure coding standards** | Loaded into every session: OWASP Top 10 / CWE Top 25 practices, input validation, injection prevention, auth and session rules, crypto defaults, secrets handling, logging, AI/LLM and Terraform patterns, and a fix-or-document policy for findings. |
-| **Scan when Claude finishes** (Stop hook) | Scans what Claude changed: secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit, and Trivy for Go, Rust, .NET, Ruby, PHP, Dart, Swift and Elixir lockfiles), SAST on changed files (Bandit + Ruff, ESLint security rules), and IaC misconfiguration if a Terraform, Dockerfile, Kubernetes/Helm or CloudFormation file changed (Trivy). Findings send Claude back to fix them. |
-| **Commit gate** (PreToolUse hook) | Before any `git commit` by Claude, runs the full gate, including OWASP Dependency-Check and SpotBugs + FindSecBugs for Java. Findings, or a required tool that is missing, **block the commit**. |
+| **Scan, fix, rescan loop** (Stop hook) | When Claude finishes, scans what it changed: code in every language (Semgrep), secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit, and Trivy for Go, Rust, .NET, Ruby, PHP, Dart, Swift and Elixir lockfiles), SAST on changed files (Bandit + Ruff, ESLint security rules), and IaC misconfiguration if a Terraform, Dockerfile, Kubernetes/Helm or CloudFormation file changed (Trivy). Findings send Claude back to fix them, and the scan runs again, for up to three rounds ([details](#semgrep-in-claudes-coding-loop)). |
+| **Commit gate** (PreToolUse hook) | Before any `git commit` by Claude, runs the full gate, including Semgrep, OWASP Dependency-Check and SpotBugs + FindSecBugs for Java. Findings, or a required tool that is missing, **block the commit**. |
 | **Command guard** | Covers the Bash, Monitor and PowerShell tools. Blocks `curl \| sh`, `irm \| iex`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. |
 | **File guard** (PreToolUse hook) | Claude cannot read `.env` files, private keys, Terraform state or cloud, SSH and registry credentials, and cannot edit the exceptions register, gitleaks config, the recorded architecture baseline, the agent audit log, Claude Code settings or installed plugins. It also blocks turning the plugin off from the shell. A plugin cannot ship deny rules, so this hook enforces them wherever the plugin is installed. |
 | **Agent audit log** | Records what Claude did on the developer's computer: commands, file paths, web addresses, blocked actions and commits, with secrets masked. A local file that a security reviewer can read later ([details](#agent-audit-log)). |
@@ -39,6 +39,8 @@ git clone https://github.com/piyushppd/claude-code-secure-coding.git
 cd claude-code-secure-coding
 brew bundle --file=templates/Brewfile        # jq, gitleaks, uv, node, trivy, Java tools
 uv tool install pip-audit && uv tool install bandit && uv tool install ruff
+uv tool install semgrep                       # free Community Edition, no account needed
+semgrep --version
 ```
 
 **Windows**, in PowerShell, with winget. Git for Windows is required, because the hooks run in its Git Bash:
@@ -52,10 +54,16 @@ winget install --exact --id OpenJS.NodeJS.LTS
 winget install --exact --id AquaSecurity.Trivy
 # open a new PowerShell window, then:
 uv tool install pip-audit; uv tool install bandit; uv tool install ruff
+uv tool install semgrep      # free Community Edition, no account needed; its Windows support is in beta
+semgrep --version
 ```
 
 If your organisation blocks winget, install the same tools from your software centre, Scoop or Chocolatey: the plugin
 looks in all of their folders and on `PATH`.
+
+**Semgrep is required by default** from v1.10.0. Do not run `semgrep login`: the plugin uses only the free edition. An existing Homebrew
+installation works too, although [Semgrep's own guide](https://docs.semgrep.dev/getting-started/quickstart-ce) recommends `uv` or `pipx`.
+The computer must reach `semgrep.dev`, where Semgrep downloads its rules on each run.
 
 Only Java projects need `openjdk@21`, `maven` and `gradle`; remove those lines from the Brewfile if you don't use Java. On Windows, install
 a JDK 21 and use the project's Maven or Gradle wrapper.
@@ -135,7 +143,8 @@ sources (common in government environments), mirror them, set the variables at t
 
 ## Daily use
 
-- Work as usual. Claude follows the standards; when it finishes a task, changed files are scanned and Claude fixes findings.
+- Work as usual. Claude follows the standards; when it finishes a task, changed files are scanned, Claude fixes findings and
+  the scan runs again. What it could not fix is shown to you.
 - When Claude commits, the gate runs first. A blocked commit comes with the report at `.security-audit/gate-report.md`.
 - Before a pull request, or after changing dependencies, run `/secure-coding:security-audit`. Add `--history` once per
   repository to scan the whole git history for secrets.
@@ -274,22 +283,42 @@ In a private, approved repository, commit all four files, including the diagram.
 CODEOWNERS entry for `docs/architecture-baseline.json` so a person also reviews any change to it. When the team approves
 a new architecture, a person deletes that file and runs the command again. The comparison is only as complete as Claude's reading of the code, so check it against what you know has changed.
 
-## Optional: Semgrep in the full audit
+## Semgrep in Claude's coding loop
 
-When `semgrep` is installed (`brew install semgrep`, or `uv tool install semgrep` on Windows), `/secure-coding:security-audit` also runs it across every
-language in the repository, which covers languages the per-language SAST tools do not (Go, C#, PHP, Ruby …).
-It never runs in the Stop hook or the commit gate.
+The free [Semgrep Community Edition](https://docs.semgrep.dev/getting-started/quickstart-ce) scans the code that Claude has just written, on the
+developer's computer, before anyone else sees it:
 
-- **Rules:** by default `p/owasp-top-ten`, which Semgrep downloads from the Semgrep registry (semgrep.dev) on each run.
-  For offline or locked-down machines, keep a reviewed copy of the rules in the repository or on the machine and set
-  `SEMGREP_RULES` to it (comma-separated files, folders or registry ids), for example
-  `export SEMGREP_RULES=$HOME/semgrep-rules/owasp.yml`. Registry rules are under the Semgrep Rules License; check it
-  fits your use.
-- **No telemetry:** the audit passes `--metrics=off` and `--disable-version-check`. Your code is not uploaded.
-- **Results:** ERROR and WARNING results fail the audit; INFO results are listed only. An installed Semgrep that cannot
-  run (for example, the registry is unreachable) reports **BLOCKED**: fix `SEMGREP_RULES` or uninstall Semgrep.
-- **False positives:** suppress inline with `# nosemgrep: <rule-id>` and a `[SECURITY-TRADEOFF]` note. Claude cannot edit
-  `.semgrepignore`.
+1. **Claude writes code** and finishes its turn.
+2. **The scan runs by itself** on the files with uncommitted changes, together with the other scanners.
+3. **Findings go back to Claude**, which fixes them. Then the scan runs again.
+4. **The loop ends** when the scan passes, when an attempt changes nothing in the findings (often a false positive), or after
+   three rounds. You then see what is left, and Claude's commits stay blocked until it is resolved.
+
+The commit gate runs the same scan, because Claude can commit before its turn ends. `/secure-coding:security-audit` scans the whole repository.
+
+- **Only new problems.** The loop and the commit gate leave out Semgrep results that the last commit already had. The full audit lists them.
+- **You stay in control.** These are environment variables, for example under `env` in your Claude Code settings:
+
+  | Variable | Default | Effect |
+  |---|---|---|
+  | `SECURE_CODING_SEMGREP` | `on` | `off` turns Semgrep off everywhere in the plugin. The report says `Semgrep: OFF`, and `SAST: NOT RUN` when nothing else scanned the code. |
+  | `SECURE_CODING_FIX_ROUNDS` | `3` | Fix rounds per task, for all scanners. `0` only warns. Claude Code has its own limit on repeated rounds too. |
+  | `SEMGREP_RULES` | `p/owasp-top-ten` | Comma-separated registry ids, rule files or folders. |
+
+- **False positives are your decision.** About 30% of Semgrep's findings were false positives in [our Java
+  benchmark](evals/semgrep-owasp-benchmark/README.md). Claude is told to explain a doubtful finding and not to silence it. If you agree, it adds
+  `# nosemgrep: <rule-id>` with a `[SECURITY-TRADEOFF]` note. This is an instruction and not a block, so the plugin shows you every
+  new `nosemgrep` comment. Claude cannot edit `.semgrepignore`.
+- **What it does not find.** The free edition follows data within one function, not across functions or files. It has no rules for some
+  languages in a ruleset; the report then warns `not run` for those files. Keep the pipeline scan and code review.
+- **Results:** ERROR and WARNING results fail; INFO results are listed only. If Semgrep is missing or cannot get its rules, the result is
+  **BLOCKED**: install it, try again, use a local copy of the rules in `SEMGREP_RULES`, or turn it off.
+- **Network and privacy.** The rules are downloaded from semgrep.dev. The scan runs on your computer and your code is not uploaded
+  (`--metrics=off`, `--disable-version-check`).
+- **Licences.** The engine is open source (LGPL 2.1). The registry rules maintained by Semgrep are under the [Semgrep Rules
+  License](https://semgrep.dev/legal/rules-license): free to use for your own internal business purposes, but not to redistribute or offer
+  to others as a service. Rules from other authors keep their own licence. This plugin contains no Semgrep rules. If you build software for
+  clients, ask your legal or open source team to confirm that your use fits.
 
 ## Optional: SonarQube Community on your Mac
 
@@ -414,7 +443,8 @@ The agent audit log is on wherever the plugin is. To fix its settings for everyo
 | Dependency-Check error | Set `NVD_API_KEY`, and let the first database download finish. |
 | `trivy config error` | Trivy downloads its checks bundle (and, for dependencies, its vulnerability database) from `mirror.gcr.io` or `ghcr.io` on first use. Allow those hosts, or point Trivy at an internal mirror (`--checks-bundle-repository`, `--db-repository`). |
 | Too many `security/detect-object-injection` findings | Review them; suppress confirmed false positives inline with a `[SECURITY-TRADEOFF]` note. |
-| Commit blocked by an old, unrelated issue | The gate scans all uncommitted changes. Fix it, or commit the unrelated change separately. |
+| Every task or commit is **BLOCKED** because of Semgrep | Run `uv tool install semgrep`. If it is installed, open `.security-audit/semgrep.log`: usually semgrep.dev cannot be reached. |
+| Commit blocked by an old, unrelated issue | The gate scans all uncommitted changes, and only Semgrep leaves out what the last commit already had. Fix it, or commit the unrelated change separately. |
 
 ## Windows notes
 
@@ -454,7 +484,7 @@ tests/                                 offline tests (CI on macOS, Windows and L
 |---|---|
 | Complements pipeline scanners, DAST, penetration testing and security review | Developer-side scanning cannot give the assurance those provide |
 | Standards in context; enforcement in hooks and deny rules | Instructions can be ignored; hooks and permissions cannot |
-| Changed files scanned at task end; full gate at commit; full audit on demand | Coverage at the points that matter, without slowing every turn |
+| Changed files scanned at task end, with a limited fix loop; full gate at commit; full audit on demand | Coverage at the points that matter, without slowing every turn |
 | No auto-install; a missing tool means BLOCKED | Agents must not escalate privileges or pull unvetted binaries |
 | Python tools run through uv | Project-local, reproducible tool execution |
 | Plugin versions checked 16 Dec 2026: Dependency-Check 13.1.0, SpotBugs Maven 4.10.5.0, FindSecBugs 1.14.0, SpotBugs Gradle 6.5.15 | Re-check before use; pinned versions go stale |
@@ -479,7 +509,7 @@ tests/                                 offline tests (CI on macOS, Windows and L
   standards injected inline at session start), 17 Dec 2026.
 - **CI**: `tests/run-tests.sh` (gate, hooks and standards size, offline) on macOS, Windows (Git Bash) and Linux;
   `tests/claude-e2e/run.py` starts the real Claude Code CLI with the plugin on all three, plays the model from a script, and
-  checks that reading secrets, protected edits, a force push and a commit holding a secret are blocked, and that each step is in the agent audit log;
+  checks that a Semgrep finding goes back to Claude until the code is fixed, and that reading secrets, protected edits, a force push and a commit holding a secret are blocked, and that each step is in the agent audit log;
   `dependency-check.yml` runs Dependency-Check end to end with the `NVD_API_KEY` secret; `tests/test_triage.py` checks
   the SARIF normaliser, secret masking, helper lookup, suppressions and eval scoring with the model stubbed.
 - **Trivy 0.77.0 and Semgrep 1.190.0** (Linux, 21 Dec 2026): IaC findings in a Dockerfile and a Kubernetes manifest,
@@ -491,6 +521,10 @@ tests/                                 offline tests (CI on macOS, Windows and L
   with `--plugin-dir`: the command wrote the draw.io diagram without being asked, with every change marked, and the same
   file displayed correctly in draw.io's own viewer on Linux. v1.8.0 was run the same
   way before its release, with the default SSP profile.
+- **Semgrep in the coding loop** (Linux, 30 Dec 2026, Semgrep 1.190.0 and Claude Code 2.1.358): the real CLI with a scripted model
+  wrote unsafe Python, got the finding back twice, fixed it, and the rescan passed. Go and Python were also scanned with
+  Semgrep's own Go and Python rules from a local copy; a scan of a very small repository took about 7 seconds. Not yet run with a live model, on
+  a Mac, or with `p/owasp-top-ten` downloaded from semgrep.dev.
 - **Agent audit log** (v1.9.0): checked by the automated tests only. Not yet used in daily work on a Mac or Windows PC.
 
 ## Roadmap
