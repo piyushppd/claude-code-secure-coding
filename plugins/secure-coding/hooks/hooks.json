@@ -1,5 +1,5 @@
 {
-  "description": "Secure-coding standards at session start, scan on Stop, command guard, git-commit gate and file guard",
+  "description": "Secure-coding standards at session start, scan on Stop, command guard, git-commit gate, file guard and agent audit log",
   "hooks": {
     "SessionStart": [
       {
@@ -7,6 +7,16 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/session-start.sh\"",
+            "shell": "bash",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/audit-log.sh\"",
             "shell": "bash",
             "timeout": 30
           }
@@ -37,6 +47,52 @@
             "onFailure": "block"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/audit-log.sh\"",
+            "shell": "bash",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/audit-log.sh\"",
+            "shell": "bash",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/audit-log.sh\"",
+            "shell": "bash",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PermissionDenied": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/audit-log.sh\"",
+            "shell": "bash",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "Stop": [
@@ -47,6 +103,18 @@
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/hook-stop.sh\"",
             "shell": "bash",
             "timeout": 300
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/audit-log.sh\"",
+            "shell": "bash",
+            "timeout": 30
           }
         ]
       }

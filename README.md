@@ -16,7 +16,8 @@ anything is committed.
 | **Scan when Claude finishes** (Stop hook) | Scans what Claude changed: secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit, and Trivy for Go, Rust, .NET, Ruby, PHP, Dart, Swift and Elixir lockfiles), SAST on changed files (Bandit + Ruff, ESLint security rules), and IaC misconfiguration if a Terraform, Dockerfile, Kubernetes/Helm or CloudFormation file changed (Trivy). Findings send Claude back to fix them. |
 | **Commit gate** (PreToolUse hook) | Before any `git commit` by Claude, runs the full gate, including OWASP Dependency-Check and SpotBugs + FindSecBugs for Java. Findings, or a required tool that is missing, **block the commit**. |
 | **Command guard** | Covers the Bash, Monitor and PowerShell tools. Blocks `curl \| sh`, `irm \| iex`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. |
-| **File guard** (PreToolUse hook) | Claude cannot read `.env` files, private keys, Terraform state or cloud, SSH and registry credentials, and cannot edit the exceptions register, gitleaks config, the recorded architecture baseline, Claude Code settings or installed plugins. It also blocks turning the plugin off from the shell. A plugin cannot ship deny rules, so this hook enforces them wherever the plugin is installed. |
+| **File guard** (PreToolUse hook) | Claude cannot read `.env` files, private keys, Terraform state or cloud, SSH and registry credentials, and cannot edit the exceptions register, gitleaks config, the recorded architecture baseline, the agent audit log, Claude Code settings or installed plugins. It also blocks turning the plugin off from the shell. A plugin cannot ship deny rules, so this hook enforces them wherever the plugin is installed. |
+| **Agent audit log** | Records what Claude did on the developer's computer: commands, file paths, web addresses, blocked actions and commits, with secrets masked. A local file that a security reviewer can read later ([details](#agent-audit-log)). |
 | **`/secure-coding:security-audit`** | Full audit of the repository: fixes what is safe to fix, documents the rest, and writes `SECURITY_AUDIT_REPORT.md`. |
 | **`/secure-coding:security-architecture`** | Writes a security architecture document from the README, architecture diagrams, observability specs and infrastructure code, using a template aligned to the GovTech SSP (IM8 Reform) control families. Each claim cites a source, and changes from the agreed baseline architecture are listed with their security impact. |
 | **AI triage** (optional) | Merges gitleaks, SonarQube, Semgrep or any SARIF output into one SARIF file, then has Claude mark each finding true positive, false positive or uncertain with a rationale. Uncertain findings say what is missing and go to a person. Measured against the OWASP Benchmark: 69.3% → 98.1% precision with no real finding dismissed ([eval](evals/semgrep-owasp-benchmark/README.md)). |
@@ -77,7 +78,7 @@ GitHub over SSH. Then restart Claude Code (or run `/reload-plugins`).
 
 ### 3. Check it works
 
-- `/plugin` lists **secure-coding** as enabled, and `/hooks` shows the SessionStart, PreToolUse and Stop hooks.
+- `/plugin` lists **secure-coding** as enabled, and `/hooks` shows the SessionStart, PreToolUse, PostToolUse, Stop and SessionEnd hooks.
 - Ask Claude: *"What secure coding rules are you following?"* It should describe the standards.
 - In a test repository, ask Claude to add a made-up AWS access key to a file (`AKIA` followed by 16 random characters from A–Z and 2–7) and commit it. The commit must be blocked.
 - Run `/secure-coding:security-audit` and open `SECURITY_AUDIT_REPORT.md`.
@@ -150,6 +151,54 @@ committed, it is flagged by every `--history` scan, even after it is removed. Te
 (advisory id, expiry date, ticket, reason). Every advisory in a finding must be listed, and an entry stops working on
 its expiry date. Secrets use `.gitleaks.toml` / `.gitleaksignore`; SAST uses inline suppressions with a
 `[SECURITY-TRADEOFF]` note. Claude cannot edit these files.
+
+## Agent audit log
+
+On by default from v1.9.0. Hooks append one JSON line per event to `~/.secure-coding/audit/agent-audit-YYYY-MM-DD.jsonl` (UTC days),
+outside your repositories, readable only by you. The plugin does not send it anywhere.
+
+| Recorded | Not recorded |
+|---|---|
+| Time, operating system user, computer name, session, working folder, permission mode | Your prompts and Claude's answers |
+| Each tool call when requested and when finished, with success or failure | Command output |
+| Command text, up to 1,500 characters | The contents of files that Claude reads, writes or edits |
+| Paths of files read or changed | The input values of MCP and other tools (only the input names) |
+| Web addresses fetched, web search queries and up to 10 result addresses | |
+| Calls blocked by the command guard, file guard or commit gate, or denied by auto mode, with the reason | |
+| Commits that passed the gate | |
+
+A request with no result was refused at the permission prompt, blocked by a deny rule, or interrupted.
+
+- **Secrets are masked before writing:** passwords and tokens in variables, options, headers and URLs, common token formats,
+  private keys, NRIC/FIN numbers and the name part of e-mail addresses. This is pattern matching, so it can miss a secret in an
+  unusual form or client data typed into a command. Treat the log as sensitive and do not commit or share it unreviewed.
+- **Read it** with `jq`. For example, everything that was blocked, then every web address:
+  ```bash
+  cd ~/.secure-coding/audit
+  jq -r 'select(.event.outcome == "failure") | [."@timestamp", .event.action, .event.provider, .process.command_line // .file.path, .event.reason] | @tsv' *.jsonl
+  jq -r 'select(.url.full) | [."@timestamp", .claude_code.session_id, .url.full] | @tsv' *.jsonl
+  ```
+  Field names follow the Elastic Common Schema.
+- **Settings** (environment variables, for example under `env` in managed settings): `SECURE_CODING_AUDIT_DAYS` is how long files
+  are kept (default 90; `0` keeps them; older files are deleted when a session starts), `SECURE_CODING_AUDIT_DIR` is another
+  folder, and `SECURE_CODING_AUDIT=off` turns the log off. Set the period your agency requires.
+- **It is not tamper-proof.** The guards block the usual ways for Claude to change the log, but the developer, and any program running
+  as the developer, can edit or delete it. If it cannot be written, Claude Code shows a hook error and work continues. For evidence that must
+  stand up to that, have your log agent (Filebeat, Fluent Bit or similar) ship the folder to your central log service as it is
+  written, or use Claude Code's own [OpenTelemetry export](https://code.claude.com/docs/en/monitoring-usage) through managed settings.
+- **Tell your developers.** The log records what a named person's session did, which can be personal data under the PDPA. Claude
+  Code shows a notice at the start of each new session; before a team rollout, also say who reads the log and why.
+
+**GovTech SSP controls, our reading.** No SSP control names AI coding assistants, and whether a developer's computer is in scope
+depends on the system boundary your agency draws. This log supports a System Security Plan; it does not meet these controls by itself.
+
+| Control asks for | What the log gives | What is left to you |
+|---|---|---|
+| LM-4: log user account activities and system audit events | A record of the agent's actions under the developer's account | LM-4's own examples (sign-ins, role changes, admin actions) come from your identity provider and cloud logs |
+| LM-12: centralise log management and monitoring | A structured file that is ready to ship | Shipping and monitoring. **A local file alone does not meet LM-12** |
+| GA-17: record where retrieved web content came from | Addresses fetched and searched; its guidance also asks for logs of agent tool calls | Addresses reached by commands or MCP tools, where only the command or tool name is logged |
+| LM-2 and LM-8: protect and retain logs | Private file permissions, guards against Claude, a set period | Tamper resistance off the computer; the number of days |
+| LM-15 and LM-19: structured and sanitised logs | JSON with ECS field names; masking before writing | Checking the masking against your own data. LM-19 also lists hostnames as sensitive; the computer name is recorded so that LM-4's "which device" can be answered |
 
 ## Security architecture document
 
@@ -337,6 +386,9 @@ For stricter control, add `"allowManagedHooksOnly": true` (only managed and forc
 `"allowManagedPermissionRulesOnly": true` (only managed permission rules apply). Pilot these first, because they
 override teams' own settings.
 
+The agent audit log is on wherever the plugin is. To fix its settings for everyone, add them under `env` in the managed file, for example
+`"env": {"SECURE_CODING_AUDIT": "on", "SECURE_CODING_AUDIT_DAYS": "90"}`, so that a repository's own settings cannot turn it off.
+
 ## Update or remove
 
 - Update: remove the marketplace and install again, in Terminal, then restart Claude Code. This also uninstalls the plugin,
@@ -383,8 +435,8 @@ override teams' own settings.
 .claude-plugin/marketplace.json        marketplace "secure-coding-tools"
 plugins/secure-coding/
   .claude-plugin/plugin.json           plugin manifest
-  hooks/hooks.json                     SessionStart, PreToolUse (shell and file tools) and Stop hooks
-  bin/                                 security-audit.sh (the scanner), the hook scripts and platform.sh (operating system detection)
+  hooks/hooks.json                     SessionStart, PreToolUse, PostToolUse, Stop and SessionEnd hooks
+  bin/                                 security-audit.sh (the scanner), the hook scripts, audit-log.sh (agent audit log) and platform.sh (operating system detection)
   skills/security-audit/SKILL.md       /secure-coding:security-audit
   skills/security-architecture/SKILL.md  /secure-coding:security-architecture
   architecture/                        document template and arch_doc.py and drawio.py (sources, diagrams, baseline, checks)
@@ -427,7 +479,7 @@ tests/                                 offline tests (CI on macOS, Windows and L
   standards injected inline at session start), 17 Dec 2026.
 - **CI**: `tests/run-tests.sh` (gate, hooks and standards size, offline) on macOS, Windows (Git Bash) and Linux;
   `tests/claude-e2e/run.py` starts the real Claude Code CLI with the plugin on all three, plays the model from a script, and
-  checks that reading secrets, protected edits, a force push and a commit holding a secret are blocked;
+  checks that reading secrets, protected edits, a force push and a commit holding a secret are blocked, and that each step is in the agent audit log;
   `dependency-check.yml` runs Dependency-Check end to end with the `NVD_API_KEY` secret; `tests/test_triage.py` checks
   the SARIF normaliser, secret masking, helper lookup, suppressions and eval scoring with the model stubbed.
 - **Trivy 0.77.0 and Semgrep 1.190.0** (Linux, 21 Dec 2026): IaC findings in a Dockerfile and a Kubernetes manifest,
@@ -439,6 +491,7 @@ tests/                                 offline tests (CI on macOS, Windows and L
   with `--plugin-dir`: the command wrote the draw.io diagram without being asked, with every change marked, and the same
   file displayed correctly in draw.io's own viewer on Linux. v1.8.0 was run the same
   way before its release, with the default SSP profile.
+- **Agent audit log** (v1.9.0): checked by the automated tests only. Not yet used in daily work on a Mac or Windows PC.
 
 ## Roadmap
 

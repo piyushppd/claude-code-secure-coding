@@ -25,7 +25,9 @@ TOOL="$(printf '%s' "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)"
 CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)"
 [ -n "$CMD" ] || exit 0
 
+GUARD=command-guard
 deny() {
+  audit_event tool-blocked "$GUARD" "$1"
   jq -n --arg r "$1" '{hookSpecificOutput: {hookEventName: "PreToolUse",
     permissionDecision: "deny", permissionDecisionReason: $r}}'
   exit 0
@@ -82,6 +84,12 @@ if [[ "$C" =~ architecture-baseline\.json ]]; then
   check "(${START}(git${S}+)?(${WRITERS})${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*architecture-baseline)" \
     "the recorded architecture baseline is replaced by a human, not the coding agent."
 fi
+# The audit log: also stop scripts and find -delete, because nothing but a reader has business there.
+A="${AUDIT_DIR//[^[:alnum:]\/ ]/.}"; A="${A//\//[/\\\\]}"
+if [[ "$C" =~ (\.secure-coding([^[:alnum:]_-]|$)|agent-audit-[0-9*]|$A) ]]; then
+  check "(${START}(${WRITERS}|python[0-9.]*|perl|ruby|node|chmod|chown|rsync|install)${S}|sed${S}+-i|${S}-delete|xargs|>{1,2}${S}*[^[:space:]&]*(\.secure-coding|agent-audit-[0-9*]|$A))" \
+    "the agent audit log is not changed by the coding agent."
+fi
 
 # --- 2. Commit gate ----------------------------------------------------------
 # Matches git with any global options (-c, -C, --no-pager ...), an env prefix or a full path. A false match only costs a scan.
@@ -106,8 +114,10 @@ if [[ "$C" =~ $RE_COMMIT ]]; then
   ROOT="$(git -C "$DIR" rev-parse --show-toplevel 2>/dev/null || echo "$DIR")"
   SUMMARY="$("$HERE/security-audit.sh" --scope changed --report "$ROOT/.security-audit/gate-report.md" 2>&1)"
   RC=$?
+  GUARD=commit-gate
   if [ $RC -ne 0 ]; then
     deny "Security commit gate: $SUMMARY. Read .security-audit/gate-report.md, fix or document each finding (SECURITY_AUDIT_REPORT.md), then retry the commit."
   fi
+  audit_event commit-allowed commit-gate "$SUMMARY"
 fi
 exit 0

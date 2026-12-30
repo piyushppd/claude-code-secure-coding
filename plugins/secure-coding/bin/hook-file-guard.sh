@@ -7,7 +7,7 @@
 #   * Read / Grep: no .env files, private keys and keystores, Terraform state,
 #     secrets/ folders, or cloud, SSH, Docker and package-registry credentials.
 #   * Edit / Write: no change to the exceptions register, gitleaks, Semgrep or Trivy ignore files,
-#     the recorded architecture baseline, Claude Code settings or installed plugins (a human approves those).
+#     the recorded architecture baseline, Claude Code settings, installed plugins or the agent audit log (a human approves those).
 # Paths are compared in lower case, because macOS and Windows file systems usually ignore case. On Windows, C:\Users,
 # C:/Users and /c/Users are the same folder: norm_path (platform.sh) brings them to one spelling.
 # =============================================================================
@@ -24,6 +24,7 @@ FILE="$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // .tool_input.noteb
 [ -n "$FILE" ] || exit 0
 
 deny() {
+  audit_event tool-blocked file-guard "$1"
   jq -n --arg r "Blocked by security policy: $1" '{hookSpecificOutput: {hookEventName: "PreToolUse",
     permissionDecision: "deny", permissionDecisionReason: $r}}'
   exit 0
@@ -58,6 +59,9 @@ case "$TOOL" in
     case "/$P" in
       */.claude/settings.json|*/.claude/settings.local.json|/"$H"/.claude/plugins/*)
         deny "Claude Code settings and installed plugins are changed by a human, not the coding agent." ;;
+    esac
+    case "$P" in
+      "$H"/.secure-coding/*|"$(norm_path "$AUDIT_DIR")"/*) deny "the agent audit log is not changed by the coding agent." ;;
     esac
     ;;
 esac

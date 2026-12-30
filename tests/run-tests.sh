@@ -9,6 +9,8 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 STUB="$T/stub"; mkdir -p "$STUB"; PASSED=0; FAILED=0
 export PATH="$STUB:$PATH"
 BASH_UNDER_TEST="${BASH_UNDER_TEST:-$BASH}"
+export SECURE_CODING_AUDIT_DIR="$T/audit log"   # never the tester's own log
+unset SECURE_CODING_AUDIT SECURE_CODING_AUDIT_DAYS
 
 ok() { # ok NAME EXPECTED ACTUAL
   if [ "$2" = "$3" ]; then PASSED=$((PASSED+1)); echo "ok   $1"
@@ -384,6 +386,115 @@ deny~Write~C:\proj\.claude\settings.json
 deny~Edit~C:\Users\dev\.claude\plugins\cache\x\hooks\hooks.json
 allow~Edit~C:\proj\src\app.py
 CASES
+
+echo "# agent audit log"
+new_repo auditlog; AL="$SECURE_CODING_AUDIT_DIR"; rm -rf "$AL"
+alog() { # alog JSON [VAR=VALUE ...] -> runs the hook; its exit code, with stdout in $T/out and stderr in $T/err
+  local json="$1"; shift
+  printf '%s' "$json" | env "$@" "$BASH_UNDER_TEST" "$BIN/audit-log.sh" >"$T/out" 2>"$T/err"; echo $?
+}
+last() { cat "$AL"/agent-audit-*.jsonl | tail -1 | jq -r "$1" | tr -d '\r'; }
+redacted() { # redacted COMMAND -> the command as recorded
+  MSYS2_ARG_CONV_EXCL='*' jq -nc --arg c "$1" '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$c}}' \
+    | "$BASH_UNDER_TEST" "$BIN/audit-log.sh" >/dev/null 2>&1; last .process.command_line
+}
+ok "log: event recorded" 0 "$(alog '{"hook_event_name":"PostToolUse","session_id":"s1","cwd":"/w","tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"npm test"},"tool_response":{"stdout":"OUTPUT-TEXT"}}' X=1)"
+ok "log: fields" "tool-result success npm test /w s1 t1" "$(last '"\(.event.action) \(.event.outcome) \(.process.command_line) \(.process.working_directory) \(.claude_code.session_id) \(.claude_code.tool_use_id)"')"
+ok "log: user, host and UTC time" true "$(last '(.user.name|length>0) and (.host.hostname|length>0) and (.["@timestamp"]|test("^[0-9-]{10}T[0-9:]{8}[.][0-9]{3}Z$"))')"
+alog '{"hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{"file_path":"/w/a.py","content":"FILE-TEXT"},"tool_response":{"content":"FILE-TEXT"}}' X=1 >/dev/null
+ok "log: file path" /w/a.py "$(last .file.path)"
+alog '{"hook_event_name":"PreToolUse","tool_name":"mcp__db__query","tool_input":{"sql":"MCP-VALUE"}}' X=1 >/dev/null
+ok "log: MCP tool: input names" '["sql"]' "$(last '.claude_code.input_names|tojson')"
+alog '{"hook_event_name":"PostToolUse","tool_name":"WebSearch","tool_input":{"query":"q"},"tool_response":{"results":[{"content":[{"title":"t","url":"https://a.test/x"}]}]}}' X=1 >/dev/null
+ok "log: web search sources" 'q https://a.test/x' "$(last '"\(.claude_code.query) \(.claude_code.result_urls[0])"')"
+alog '{"hook_event_name":"PostToolUse","tool_name":"WebFetch","tool_input":{"url":"https://a.test/x?id=1&sig=SIGVALUE","prompt":"PROMPT-TEXT"}}' X=1 >/dev/null
+ok "log: web address" 'https://a.test/x?id=1&sig=[REDACTED]' "$(last .url.full)"
+ok "log: no content, output, prompt or MCP value" 0 "$(cat "$AL"/*.jsonl | grep -cE 'OUTPUT-TEXT|FILE-TEXT|MCP-VALUE|PROMPT-TEXT|SIGVALUE')"
+
+# @@ marks the secret in each case. It is filled in here, and token formats are built below, so no scanner
+# finds a realistic key in this file.
+while IFS= read -r cmd; do ok "log masks: $cmd" 0 "$(redacted "${cmd//@@/s3cr3tValue}" | grep -c s3cr3tValue)"; done <<'CASES'
+export DB_PASSWORD=@@
+API_KEY="@@ with space" npm start
+curl -H "Authorization: Bearer @@" https://a.test
+curl -H 'X-Api-Key: @@' https://a.test
+curl -H 'Cookie: a=b; sid=@@' https://a.test
+curl -d '{"client_secret": "@@"}' https://a.test
+git clone https://bot:@@@git.test/x.git
+git clone https://@@@git.test/x.git
+psql postgres://app:@@@db.test/app
+mysql -u root -p@@ app
+docker login -u me -p @@ registry.test
+echo @@ | docker login -u me --password-stdin
+tool --password @@ run
+tool --api-key=@@ run
+aws configure set aws_secret_access_key @@
+npm config set //r.test/:_authToken @@
+$p = ConvertTo-SecureString "@@" -AsPlainText
+CASES
+for o in -u -sSu "--user "; do ok "log masks: curl $o" "curl $o[REDACTED] https://a.test" "$(redacted "curl ${o}admin:s3cr3tValue https://a.test")"; done
+R40="$(printf 'aB3%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14)"
+for tok in "AKIA""Q3ZXN7PLW5RTY2KD" "ghp""_$R40" "github""_pat_$R40" "glpat""-$R40" "sk""-ant-$R40" "xoxb""-$R40" "npm""_$R40" "eyJ""$R40.$R40.$R40"; do
+  ok "log masks token: ${tok:0:4}..." "run [REDACTED] x" "$(redacted "run $tok x")"
+done
+ok "log masks a private key" "[REDACTED]" "$(redacted "$(printf -- '-----BEGIN RSA %s-----\ns3cr3tValue\n-----END RSA %s-----' 'PRIVATE KEY' 'PRIVATE KEY')")"
+ok "log masks NRIC" "grep [NRIC] x" "$(redacted "grep S$((1234567))D x")"
+ok "log masks e-mail names, keeps the domain" "mail [REDACTED]@a.test" "$(redacted 'mail tan@a.test')"
+ok "log drops file text in a here-document" "$(printf 'cat > a.txt <<EOF\n[CONTENT NOT LOGGED]\nls')" "$(redacted "$(printf 'cat > a.txt <<EOF\ns3cr3tValue\nEOF\nls')")"
+ok "log keeps a here-document that is run" "$(printf 'cat <<EOF | bash\nid\nEOF')" "$(redacted "$(printf 'cat <<EOF | bash\nid\nEOF')")"
+ok "log drops file text, redirect last" "$(printf 'cat <<EOF > a.txt\n[CONTENT NOT LOGGED]')" "$(redacted "$(printf 'cat <<EOF > a.txt\nx\nEOF')")"
+while IFS= read -r cmd; do ok "log keeps: $cmd" "$cmd" "$(redacted "$cmd")"; done <<'CASES'
+git push origin feature
+git clone git@github.com:o/r.git
+git show 3f786850e387550fdab836ed7e6dc881de23001b
+npm install lodash@4.17.21 && npm test -- --watch=false
+python3 -m unittest discover -s tests -p 'test_*.py'
+cp -r src/tokenizer /tmp/x
+CASES
+BIG="$(printf 'x%.0s' $(seq 1 3000)) PASSWORD=s3cr3tValue"
+ok "log: long command is cut" 1506 "$(redacted "$BIG" | tr -d '\n' | wc -c | tr -d ' ')"
+WIDE="$(printf '\346\227\245%.0s' $(seq 1 3000))"; redacted "$WIDE" >/dev/null
+ok "log: record fits one 4096-byte write" yes "$([ "$(cat "$AL"/*.jsonl | tail -1 | wc -c)" -le 4096 ] && echo yes)"
+
+rm -rf "$AL"; N=60; case "$OSTYPE" in msys*|cygwin*) N=12 ;; esac   # each hook is slow on Windows
+# Records longer than 1,024 bytes, which printf in bash 3.2 on macOS writes in pieces.
+for i in $(seq 1 $N); do redacted "echo $i $BIG" >/dev/null 2>&1 & done; wait
+ok "log: parallel hooks lose no record" "$N" "$(jq -R 'fromjson? | .process.command_line | split(" ")[1]' "$AL"/*.jsonl | sort -u | wc -l | tr -d ' ')"
+
+rm -rf "$AL"; hook 'git push --force' >/dev/null; ok "log: blocked command" "tool-blocked failure command-guard" "$(last '"\(.event.action) \(.event.outcome) \(.event.provider)"')"
+has "log: reason recorded" 'force push' "$(ls "$AL"/*.jsonl)"
+fguard Read /w/.env >/dev/null; ok "log: blocked file" "tool-blocked file-guard /w/.env" "$(last '"\(.event.action) \(.event.provider) \(.file.path)"')"
+hook 'git commit -m x' >/dev/null; ok "log: commit allowed" "commit-allowed success commit-gate" "$(last '"\(.event.action) \(.event.outcome) \(.event.provider)"')"
+echo PLANTED_SECRET > leak.txt; hook 'git commit -m x' >/dev/null; ok "log: commit blocked" "tool-blocked commit-gate" "$(last '"\(.event.action) \(.event.provider)"')"; rm leak.txt
+
+START='{"hook_event_name":"SessionStart","source":"startup","model":"m"}'
+touch "$AL/agent-audit-2020-01-01.jsonl" "$AL/notes-2020-01-01.txt"
+ok "log: session start" 0 "$(alog "$START" X=1)"; has "log: developer is told" 'systemMessage.*audit log is on' "$T/out"
+ok "log: plugin version recorded" "$(jq -r .version "$BIN/../.claude-plugin/plugin.json" | tr -d '\r')" "$(last .claude_code.plugin_version)"
+ok "log: old log removed, other files kept" "notes-2020-01-01.txt" "$(cd "$AL" && ls | grep 2020)"
+touch "$AL/agent-audit-2020-01-01.jsonl"; alog "$START" SECURE_CODING_AUDIT_DAYS=0 >/dev/null
+ok "log: 0 days keeps old logs" yes "$([ -f "$AL/agent-audit-2020-01-01.jsonl" ] && echo yes)"
+rm -rf "$AL"; alog "$START" SECURE_CODING_AUDIT=off >/dev/null; ok "log: off writes nothing" no "$([ -e "$AL" ] && echo yes || echo no)"
+touch "$T/afile"; ok "log: failure is reported, does not block" 1 "$(alog "$START" SECURE_CODING_AUDIT_DIR="$T/afile/x")"; has "log: failure message" 'cannot write' "$T/err"
+ok "guard still denies when the log cannot be written" deny "$(SECURE_CODING_AUDIT_DIR="$T/afile/x" hook 'sudo ls')"
+case "$OSTYPE" in msys*|cygwin*) ;; *) redacted ls >/dev/null; ok "log: only the user can read it" "-rw-------" "$(ls -l "$AL"/*.jsonl | cut -c1-10)" ;; esac
+
+while IFS='~' read -r want cmd; do ok "log guard: $cmd" "$want" "$(hook "$cmd")"; done <<CASES
+deny~rm -rf ~/.secure-coding
+deny~echo x >> ~/.secure-coding/audit/agent-audit-2026-01-01.jsonl
+deny~cd ~/.secure-coding/audit && rm *.jsonl
+deny~find ~/.secure-coding -name '*.jsonl' -delete
+deny~sed -i s/a/b/ ~/.secure-coding/audit/agent-audit-2026-01-01.jsonl
+deny~rm -rf "$AL"
+deny~python3 -c "open('$AL/x','w')"
+allow~jq . ~/.secure-coding/audit/agent-audit-2026-01-01.jsonl
+allow~rm x && git checkout feat/agent-audit-log
+CASES
+ok "log guard: PowerShell" deny "$(HOOK_TOOL=PowerShell hook 'Remove-Item $HOME\.secure-coding\audit\*')"
+ok "log guard: Write" deny "$(fguard Write /Users/dev/.secure-coding/audit/x.jsonl)"
+ok "log guard: Write, own folder" deny "$(fguard Write "$AL/x.jsonl")"
+ok "log guard: Windows path" deny "$(wguard 'C:\Users\dev' Edit 'C:\Users\dev\.secure-coding\audit\x.jsonl')"
+ok "log guard: Read is allowed" allow "$(fguard Read /Users/dev/.secure-coding/audit/x.jsonl)"
 
 echo "# hook launch"
 # Without args, a hook runs in a shell: Git Bash on Windows, where a .sh file cannot be started directly.
