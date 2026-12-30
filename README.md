@@ -155,13 +155,17 @@ its expiry date. Secrets use `.gitleaks.toml` / `.gitleaksignore`; SAST uses inl
 
 Run `/secure-coding:security-architecture` in a repository. Claude reads the README files, diagrams (draw.io, Mermaid,
 PlantUML, PNG, SVG, PDF), observability specs, infrastructure code, API definitions and pipeline, asks once for anything
-missing, and writes `docs/security-architecture.md`: overview with trust boundaries, data flows, 110 controls in ten
+missing, and writes `docs/security-architecture.md` and an editable draw.io diagram: overview with trust boundaries, data flows, 110 controls in ten
 sections, key threats, gaps and sources. Needs Python 3.9 or later; no other tools.
 
 - **Evidence, not guesses.** Each control is Implemented, Documented, Partial, Gap, Unknown or Not applicable.
   *Implemented* must cite code or configuration; a statement in a document is only *Documented*; anything the sources do
   not say is *Unknown*. A local script checks that every section and control is there and that every cited file and line
   exists. It cannot tell whether a source supports the statement, so a person must review the draft.
+- **A diagram you can edit.** `docs/security-architecture.drawio` shows each zone, component, outside service and data flow, with
+  colours and labels for what was added, changed or not found since the baseline. Open it at
+  [app.diagrams.net](https://app.diagrams.net) or in the draw.io desktop app. Once a person saves it there, the command no
+  longer replaces it.
 - **Not a compliance statement.** Control ids and titles come from the public
   [SSP control catalogue](https://info.standards.tech.gov.sg/control-catalog/) (read Dec 2026). Levels and parameter
   values depend on your SSP profile: take them from the live site. The document supports a System Security Plan; it does
@@ -185,7 +189,7 @@ sections, key threats, gaps and sources. Needs Python 3.9 or later; no other too
    security impact; related controls; date and commit; and a decision, which stays *Pending* until a person fills it in.
    The check fails if a difference has no row.
 
-Commit all three files. The file and command guards block the usual ways for Claude to change the recorded baseline; add a
+Commit all four files, including the diagram. The file and command guards block the usual ways for Claude to change the recorded baseline; add a
 CODEOWNERS entry for `docs/architecture-baseline.json` so a person also reviews any change to it. When the team approves
 a new architecture, a person deletes that file and runs the command again. The comparison is only as complete as Claude's reading of the code, so check it against what you know has changed.
 
@@ -351,7 +355,7 @@ plugins/secure-coding/
   bin/                                 security-audit.sh (the scanner), the hook scripts and platform.sh (operating system detection)
   skills/security-audit/SKILL.md       /secure-coding:security-audit
   skills/security-architecture/SKILL.md  /secure-coding:security-architecture
-  architecture/                        document template and arch_doc.py (sources, draw.io reader, baseline, checks)
+  architecture/                        document template and arch_doc.py and drawio.py (sources, diagrams, baseline, checks)
   standards/secure-coding-standards.md the standards loaded every session
   triage/                              sarif_normalize.py (any scanner to SARIF) and ai_triage.py (Claude triage)
 evals/semgrep-owasp-benchmark/         precision and recall of Semgrep and of AI triage on the OWASP Benchmark
@@ -398,7 +402,9 @@ tests/                                 offline tests (CI on macOS, Windows and L
   Go module advisories, a `.trivyignore` that no longer hides findings, and Semgrep with a local rules file. Not yet
   run on a Mac, and the registry ruleset `p/owasp-top-ten` was not reachable from the test machine.
 - **Security architecture document** (Linux, 23 Dec 2026): unit tests, and one walk-through on a small fictional AWS
-  project with a draw.io baseline and planted changes. Not yet run through the installed plugin on a Mac.
+  project with a draw.io baseline and planted changes. Run through the installed plugin (v1.6.0) on a Mac on 30 Dec 2026, on a dummy single page app: it found
+  all three planted changes. The draw.io diagram (v1.7.0) was rendered in draw.io's own viewer on Linux for three
+  models; the command has not yet written one on a Mac.
 
 ## Roadmap
 

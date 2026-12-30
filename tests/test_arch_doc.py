@@ -19,6 +19,7 @@ import arch_doc  # noqa: E402
 TEMPLATE = Path(arch_doc.TEMPLATE).read_text(encoding="utf-8")
 DOC = "docs/security-architecture.md"
 MODEL = "docs/security-architecture.model.json"
+DIAGRAM = "docs/security-architecture.drawio"
 GRAPH = ('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
          '<mxCell id="z" value="Private zone" vertex="1" parent="1"/>'
          '<mxCell id="a" value="&lt;b&gt;Web&lt;/b&gt;&lt;br&gt;app" vertex="1" parent="1"/>'
@@ -115,6 +116,81 @@ class ArchDocTests(unittest.TestCase):
         for text in ('<!DOCTYPE x [<!ENTITY a "b">]><mxfile/>', "not xml", "<mxfile/>",
                      "<mxfile><diagram>!!!!</diagram></mxfile>"):
             self.assertEqual(self.run_tool("diagram", self.write("d.drawio", text))[0], 2, text)
+
+    def test_diagram_without_sizes_is_reported(self):
+        self.assertIn("no box has a size", self.run_tool("diagram", self.write("d.drawio", GRAPH))[1])
+
+    # --- draw
+    def drawing(self, items=NOW):
+        code, out = self.run_tool("draw", self.write(MODEL, {"items": items}))
+        self.assertEqual(code, 0, out)
+        return arch_doc.ET.parse(self.root / DIAGRAM).getroot()
+
+    def test_drawing_has_visible_boxes_that_do_not_overlap(self):
+        names = [item("component", f"c{n}", zone=f"zone {n % 3}") for n in range(9)] + [item("service", "x"), item("service", "y")]
+        flows = [item("flow", f"f{a}-{b}", **{"from": a, "to": b, "protocol": "HTTPS", "data": "a long description " * 9})
+                 for a, b in (("c0", "c1"), ("c0", "c2"), ("c0", "c3"), ("c0", "c6"), ("c1", "c0"), ("c2", "c0"), ("c3", "c0"),
+                              ("c1", "x"), ("c5", "y"), ("x", "c4"), ("c8", "c8"))]
+        root = self.drawing(names + flows)
+        cells = {c.get("id"): c for c in root.iter("mxCell")}
+        boxes = {}
+        for key, cell in cells.items():
+            if cell.get("vertex") == "1":
+                g = cell.find("mxGeometry")
+                self.assertGreater(float(g.get("width")) * float(g.get("height")), 0, key)
+                if key.startswith(("component:", "service:")):
+                    zone = cells[cell.get("parent")].find("mxGeometry")
+                    x, y = (float(g.get(k)) + float(zone.get(k)) for k in "xy")
+                    boxes[key] = (x, y, x + float(g.get("width")), y + float(g.get("height")))
+                    self.assertLess(boxes[key][3], float(zone.get("y")) + float(zone.get("height")))
+        self.assertEqual(len(boxes), 11)
+        for a, p in boxes.items():
+            for b, q in boxes.items():
+                self.assertTrue(a == b or p[2] <= q[0] or q[2] <= p[0] or p[3] <= q[1] or q[3] <= p[1], (a, b))
+        arrows = [c for c in cells.values() if c.get("edge") == "1"]
+        self.assertEqual(len(arrows), 10)
+        for arrow in arrows:
+            for point in arrow.iter("mxPoint"):
+                x, y = float(point.get("x")), float(point.get("y"))
+                for key, p in boxes.items():
+                    self.assertFalse(p[0] < x < p[2] and p[1] < y < p[3], (arrow.get("id"), key))
+
+    def test_drawing_marks_changes_and_reads_back(self):
+        self.baseline()
+        self.drawing()
+        out = self.run_tool("diagram", str(self.root / DIAGRAM))[1]
+        self.assertIn("- mail (added)  [inside: Outside the system]", out)
+        self.assertIn("- db (changed)  [inside: Public]", out)
+        self.assertIn("- batch (not found in the code)", out)
+        self.assertIn("web nginx -> db (changed): tls", out)
+        code, _ = self.run_tool("draw", str(self.root / arch_doc.BASELINE), "--output", str(self.root / "b.drawio"))
+        self.assertEqual(code, 0)
+        self.assertNotIn("not found", (self.root / "b.drawio").read_text())
+
+    def test_drawing_escapes_names(self):
+        self.drawing([dict(item("component", "a"), name="<img src=x onerror=alert(1)>")])
+        text = (self.root / DIAGRAM).read_text()
+        self.assertIn("&amp;lt;img", text)
+        self.assertNotIn("&lt;img", text)
+
+    def test_drawing_edited_by_a_person_is_kept(self):
+        self.drawing()
+        path = self.root / DIAGRAM
+        path.write_text(path.read_text().replace('host="arch_doc.py"', 'host="app.diagrams.net"'))
+        code, out = self.run_tool("draw", str(self.root / MODEL))
+        self.assertEqual(code, 2)
+        self.assertIn("edited by a person", out)
+        self.assertIn("was edited by a person", self.check()[1])
+
+    def test_missing_or_old_drawing_fails_the_check(self):
+        self.write(MODEL, {"items": NOW})
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("security-architecture.drawio is missing", out)
+        self.drawing()
+        self.assertEqual(self.check()[0], 0)
+        self.write(MODEL, {"items": NOW[:2]})
+        self.assertIn("is out of date", self.check()[1])
 
     # --- check
     def document(self, rows=None, delta=()):
@@ -241,7 +317,7 @@ class ArchDocTests(unittest.TestCase):
 
     def test_every_change_must_be_explained(self):
         self.baseline()
-        self.write(MODEL, {"items": NOW})
+        self.drawing()
         ref = f"2026-01-31, `{self.git('rev-parse', '--short', 'HEAD')}`"
         code, out = self.check(delta=self.delta_rows(ref))
         self.assertEqual(code, 0, out)

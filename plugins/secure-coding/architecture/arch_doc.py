@@ -5,6 +5,7 @@
   diagram FILE        print the boxes and arrows of a draw.io diagram, including compressed ones
   baseline MODEL      record the architecture the team agreed on, once, in docs/architecture-baseline.json
   delta MODEL         compare the current architecture model with that baseline
+  draw MODEL          draw a model as a draw.io file next to it, marking the changes from the baseline
   check DOC           check a generated document: sections, control rows, statuses, that each cited file exists, and
                       that every difference from the baseline is explained
 
@@ -28,6 +29,8 @@ import sys
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zlib
+
+import drawio
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(HERE, "security-architecture-template.md")
@@ -143,7 +146,7 @@ def categorise(root, name):
 
 def inventory(root, output):
     found, secret = {}, 0
-    skip = {os.path.normpath(n) for n in (output, model_path(output), BASELINE)}
+    skip = {os.path.normpath(n) for n in (output, model_path(output), diagram_path(output), BASELINE)}
     for name in list_files(root):
         if is_secret_path(name):
             secret += 1
@@ -228,7 +231,11 @@ def diagram(path):
         def name_of(cell_id):
             return (cells[cell_id][0] or f"(unnamed box {cell_id})") if cell_id in cells else "(not connected)"
 
-        print(f"# {label(name)}\n\nBoxes:")
+        print(f"# {label(name)}\n")
+        shapes = [cell for _, cell in cells.values() if cell.get("vertex") == "1"]
+        if shapes and not any(cell.find("mxGeometry") is not None and cell.find("mxGeometry").get("width") for cell in shapes):
+            print("note: no box has a size, so draw.io shows this page as empty. Tell the user.\n")
+        print("Boxes:")
         for cell_id, (text, cell) in cells.items():
             if cell.get("vertex") == "1" and text and cell.get("parent") not in arrow_text:
                 parent = cells.get(cell.get("parent"))
@@ -283,6 +290,8 @@ def check_citation(root, doc, cite):
         return f"`{cite}` is not a file in this repository", kind
     if os.path.realpath(full) == os.path.realpath(doc):
         return f"`{cite}` cites this document itself", kind
+    if os.path.realpath(full) == os.path.realpath(diagram_path(doc)):
+        return f"`{cite}` is drawn from this document's own model", kind
     if is_secret_path(path):
         return f"`{cite}` is a file that may hold secrets and must not be used", kind
     if first:
@@ -298,6 +307,10 @@ def check_citation(root, doc, cite):
 
 def model_path(doc):
     return os.path.splitext(doc)[0] + ".model.json"
+
+
+def diagram_path(doc):
+    return os.path.splitext(doc)[0] + ".drawio"
 
 
 def load_model(path):
@@ -415,6 +428,51 @@ def delta(root, model):
             dirty = git_out(root, "status", "--porcelain", "--", name)
             print(f"- {name}: {last or 'never committed'}{', with uncommitted changes' if dirty and last else ''}")
     return 0
+
+
+def draw_text(root, model):
+    """The draw.io file for a model. The baseline itself is drawn as it is, any other model with its changes marked."""
+    _, items = load_model(model)
+    changes, baseline = {}, os.path.join(root, BASELINE)
+    is_baseline = os.path.realpath(model) == os.path.realpath(baseline)
+    if os.path.isfile(baseline) and not is_baseline:
+        _, before = load_model(baseline)
+        changes = compare(before, items)
+        items = {**{k: v for k, v in before.items() if k not in items}, **items}
+    return drawio.build(items, changes, "Baseline architecture" if is_baseline else "Current architecture")
+
+
+def drawn_by_us(path):
+    """False once a person has saved the file in draw.io, which replaces the host."""
+    with open(path, encoding="utf-8") as fh:
+        return fh.read(200).startswith(f'<mxfile host="{drawio.HOST}"')
+
+
+def draw(root, model, output):
+    base = model[:-len(".model.json")] if model.endswith(".model.json") else os.path.splitext(model)[0]
+    output = output or base + ".drawio"
+    text = draw_text(root, model)
+    if os.path.exists(output) and not drawn_by_us(output):
+        raise ValueError(f"{output} was made or edited by a person, so it is not replaced. Use --output for another file")
+    with open(output, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print(f"Wrote {output}")
+    return 0
+
+
+def check_diagram(root, doc):
+    """Returns (problems, notes) for the draw.io file next to the document."""
+    model, path = model_path(doc), diagram_path(doc)
+    if not os.path.isfile(model):
+        return [], []
+    if not os.path.isfile(path):
+        return [f"{os.path.basename(path)} is missing: run arch_doc.py draw on the model"], []
+    if not drawn_by_us(path):
+        return [], [f"{os.path.basename(path)} was edited by a person: check that it still matches the model"]
+    with open(path, encoding="utf-8") as fh:
+        if fh.read() != draw_text(root, model):
+            return [f"{os.path.basename(path)} is out of date: run arch_doc.py draw on the model again"], []
+    return [], []
 
 
 def check_delta(root, doc, rows):
@@ -541,8 +599,9 @@ def check(root, doc, template):
         if control not in seen:
             problems.append(f"control row missing: {control} {titles[control]}")
     delta_problems, delta_notes = check_delta(root, doc, deltas)
-    problems += delta_problems
-    notes += delta_notes
+    diagram_problems, diagram_notes = check_diagram(root, doc)
+    problems += delta_problems + diagram_problems
+    notes += delta_notes + diagram_notes
 
     print("Controls: " + ", ".join(f"{n} {s}" for s, n in counts.items()))
     for note in notes:
@@ -568,6 +627,9 @@ def main(argv=None):
     base.add_argument("model")
     base.add_argument("--commit", default="HEAD", help="the commit that the baseline describes (default: HEAD)")
     sub.add_parser("delta").add_argument("model")
+    drw = sub.add_parser("draw")
+    drw.add_argument("model")
+    drw.add_argument("--output", help="default: the model's name with .drawio")
     chk = sub.add_parser("check")
     chk.add_argument("doc")
     chk.add_argument("--template", default=TEMPLATE)
@@ -581,6 +643,8 @@ def main(argv=None):
             return record_baseline(args.root, args.model, args.commit)
         if args.command == "delta":
             return delta(args.root, args.model)
+        if args.command == "draw":
+            return draw(args.root, args.model, args.output)
         return check(args.root, args.doc, args.template)
     except (OSError, ValueError, ET.ParseError, zlib.error, binascii.Error) as err:
         print(f"error: {err}", file=sys.stderr)
