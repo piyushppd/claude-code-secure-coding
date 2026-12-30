@@ -56,6 +56,7 @@ CHANGES = {"added": ("Added",), "changed": ("Changed",), "missing": ("Removed", 
 
 CONTROL_ID = re.compile(r"^[A-Z]{2,4}-\d+$")
 PROFILE_ROW = re.compile(r"^\|\s*SSP profile\s*\|(.*)\|\s*$", re.M)
+HANDLING = "**Handling:**"
 UNCONFIRMED = "To be confirmed"
 DEFAULT_PROFILE = "Medium-Risk Cloud (default, to be confirmed by the system owner)"
 HEADING = re.compile(r"^## +(.+?)\s*$")
@@ -653,11 +654,14 @@ def check(root, doc, template):
     with open(doc, encoding="utf-8") as fh:
         text = fh.read()
     with open(template, encoding="utf-8") as fh:
-        want_headings, want_rows, _ = parse_doc(fh.read())
+        wanted = fh.read()
+    want_headings, want_rows, _ = parse_doc(wanted)
     headings, rows, deltas = parse_doc(text)
     if not want_headings:
         raise ValueError("the template has no '## ' headings")
     problems, notes = [], []
+    if f"\n{HANDLING}" in wanted and f"\n{HANDLING}" not in text:
+        problems.append("the handling notice is missing: copy the '**Handling:**' paragraph from the template")
 
     for number, line in enumerate(text.splitlines(), 1):
         left = re.search(r"<<[^<>]+>>", line)

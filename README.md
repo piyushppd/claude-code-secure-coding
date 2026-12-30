@@ -179,7 +179,35 @@ profile in ten sections, key threats, gaps and sources. Needs Python 3.9 or late
   the control columns (with or without Level), because the check reads them.
 - **What leaves your computer.** The helper script makes no network calls. Claude reads the files through your normal Claude
   Code session, so use it only on material your organisation allows in that session. Files that may hold secrets are
-  skipped. The finished document describes your defences and weaknesses: do not put it in a public repository.
+  skipped. To warn you about a public repository, Claude also runs GitHub's own `gh`
+  tool if you have it, which sends the repository's name to GitHub.
+
+### Keep the files private
+
+The document, the diagram, `docs/security-architecture.model.json` and `docs/architecture-baseline.json` describe how the
+system is defended and where it is weak. Treat all four the same way:
+
+- **Private repositories only.** Never commit them to a public repository, and remember that an *internal* GitHub repository
+  is open to everyone in the enterprise.
+- **Follow the system's data classification.** For a government system, the repository must be one that the agency has
+  approved for that classification. A private repository is not enough by itself.
+- **Limit access** to people who need it, and check outside collaborators, forks and CI logs or artefacts too.
+- **If the code repository is public,** keep the files in a separate private repository. If they must sit in the working
+  folder, add all four paths to `.gitignore` before you run the command.
+
+The document and the diagram carry a handling notice. The command warns you when a GitHub repository is public, and says so
+when it cannot tell, for example without `gh` or on another host. It is a warning, not a block: nothing stops a later push
+or a change of visibility.
+
+**Already pushed to a public repository?** Treat the content as disclosed; deleting the files in a new commit is not enough.
+
+1. Tell your security team, and the agency for a government system. Follow their incident process.
+2. Make the repository private if you can. [Existing public forks stay
+   public](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/working-with-forks/what-happens-to-forks-when-a-repository-is-deleted-or-changes-visibility).
+3. Remove the files from the git history with [GitHub's
+   steps](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository).
+   Copies can remain in clones, forks, pull requests and cached pages.
+4. Fix the listed gaps first, starting with those reachable from the internet, because others may have read them.
 
 ### Changes from the original architecture
 
@@ -193,7 +221,7 @@ profile in ten sections, key threats, gaps and sources. Needs Python 3.9 or late
    security impact; related controls; date and commit; and a decision, which stays *Pending* until a person fills it in.
    The check fails if a difference has no row.
 
-Commit all four files, including the diagram. The file and command guards block the usual ways for Claude to change the recorded baseline; add a
+In a private, approved repository, commit all four files, including the diagram. The file and command guards block the usual ways for Claude to change the recorded baseline; add a
 CODEOWNERS entry for `docs/architecture-baseline.json` so a person also reviews any change to it. When the team approves
 a new architecture, a person deletes that file and runs the command again. The comparison is only as complete as Claude's reading of the code, so check it against what you know has changed.
 

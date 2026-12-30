@@ -8,6 +8,7 @@ import re
 import textwrap
 import xml.etree.ElementTree as ET
 
+NOTICE = "Handling: describes security weaknesses. Keep in a private, approved repository. Do not publish."
 HOST = "arch_doc.py"  # draw.io writes its own host when a person saves the file, so this marks an unedited one.
 BOX_W, BOX_H, ROW_GAP, PORT = 190, 76, 68, 50
 PAD, HEADER, LABEL_W, TRACK = 28, 40, 200, 16
@@ -136,6 +137,7 @@ def build(items, changes, title):
         ET.SubElement(cell, "mxGeometry", x=f"{x:g}", y=f"{y:g}", width=f"{w:g}", height=f"{h:g}", **{"as": "geometry"})
 
     vertex("title", [title], TEXT + "fontSize=18;fontStyle=1;", 40, 20, 900, 30)
+    vertex("handling", [NOTICE], TEXT + "fontSize=12;fontStyle=1;fontColor=#B00020;", 40, 48, 900, 20)
     for c, (_, names) in enumerate(columns):
         zone_x = boxes[names[0]]["x"] - PAD
         vertex(f"zone-{c}", [boxes[names[0]]["zone"]], ZONE, zone_x, top, BOX_W + 2 * PAD, bottom - top)
