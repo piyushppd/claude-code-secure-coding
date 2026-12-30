@@ -456,8 +456,10 @@ ok "log: long command is cut" 1506 "$(redacted "$BIG" | tr -d '\n' | wc -c | tr 
 WIDE="$(printf '\346\227\245%.0s' $(seq 1 3000))"; redacted "$WIDE" >/dev/null
 ok "log: record fits one 4096-byte write" yes "$([ "$(cat "$AL"/*.jsonl | tail -1 | wc -c)" -le 4096 ] && echo yes)"
 
-rm -rf "$AL"; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do redacted "echo $i $BIG" >/dev/null 2>&1 & done; wait
-ok "log: parallel hooks write whole lines" 12 "$(jq -r .event.action "$AL"/*.jsonl | grep -c tool-request)"
+rm -rf "$AL"; N=60; case "$OSTYPE" in msys*|cygwin*) N=12 ;; esac   # each hook is slow on Windows
+# Records longer than 1,024 bytes, which printf in bash 3.2 on macOS writes in pieces.
+for i in $(seq 1 $N); do redacted "echo $i $BIG" >/dev/null 2>&1 & done; wait
+ok "log: parallel hooks lose no record" "$N" "$(jq -R 'fromjson? | .process.command_line | split(" ")[1]' "$AL"/*.jsonl | sort -u | wc -l | tr -d ' ')"
 
 rm -rf "$AL"; hook 'git push --force' >/dev/null; ok "log: blocked command" "tool-blocked failure command-guard" "$(last '"\(.event.action) \(.event.outcome) \(.event.provider)"')"
 has "log: reason recorded" 'force push' "$(ls "$AL"/*.jsonl)"

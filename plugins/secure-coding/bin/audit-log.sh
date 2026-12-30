@@ -33,7 +33,8 @@ LINE="$(printf '%s' "$INPUT" | A_EVENT="${1:-}" A_BY="${2:-}" A_REASON="${3:-}" 
 umask 077   # only this user can read the log
 mkdir -p "$AUDIT_DIR" 2>/dev/null
 DAY="${LINE#*\"@timestamp\":\"}"; DAY="${DAY:0:10}"
-{ printf '%s\n' "$LINE" >> "$AUDIT_DIR/agent-audit-$DAY.jsonl"; } 2>/dev/null || fail "cannot write to $AUDIT_DIR, so nothing is recorded."
+# cat, not printf: bash 3.2 on macOS prints a long line in pieces, and records of parallel hooks would then mix.
+{ cat <<<"$LINE" >> "$AUDIT_DIR/agent-audit-$DAY.jsonl"; } 2>/dev/null || fail "cannot write to $AUDIT_DIR, so nothing is recorded."
 
 case "$INPUT" in *SessionStart*) ;; *) exit 0 ;; esac
 # --- Session start only: remove old files, by the date in their name, and tell the developer that the log is on ---
