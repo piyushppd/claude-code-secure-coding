@@ -603,7 +603,7 @@ def fill_levels(doc):
 
 def new_document(root, doc, template, profile):
     """Creates the document from the template. Never replaces a file."""
-    if not inside(root, doc):
+    if not os.path.realpath(doc).startswith(os.path.realpath(root).rstrip(os.sep) + os.sep):
         raise ValueError("the document must be inside the repository")
     if os.path.lexists(doc):
         raise ValueError(f"{doc} already exists: update it, and run 'levels' if the profile changes")
