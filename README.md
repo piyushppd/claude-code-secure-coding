@@ -303,14 +303,14 @@ The commit gate runs the same scan, because Claude can commit before its turn en
 
   | Variable | Default | Effect |
   |---|---|---|
-  | `SECURE_CODING_SEMGREP` | `on` | `off` turns Semgrep off everywhere in the plugin. The report says `Semgrep: OFF`, and `SAST: NOT RUN` when nothing else scanned the code. |
+  | `SECURE_CODING_SEMGREP` | `on` | `off` turns Semgrep off everywhere in the plugin. The report says `Semgrep: OFF`, and `SAST: NOT RUN` when nothing else scanned the code (`SEMGREP ONLY` means that no language-specific scanner ran). |
   | `SECURE_CODING_FIX_ROUNDS` | `3` | Fix rounds per task, for all scanners. `0` only warns. Claude Code has its own limit on repeated rounds too. |
   | `SEMGREP_RULES` | `p/owasp-top-ten,p/default` | Comma-separated registry ids, rule files or folders. The GitHub Actions and pre-commit templates have the same default; if you change one, change all three. |
 
 - **False positives are your decision.** About 30% of Semgrep's findings were false positives in [our Java
   benchmark](evals/semgrep-owasp-benchmark/README.md). Claude is told to explain a doubtful finding and not to silence it. If you agree, it adds
   `# nosemgrep: <rule-id>` with a `[SECURITY-TRADEOFF]` note. This is an instruction and not a block, so the plugin shows you every
-  new `nosemgrep` comment. Claude cannot edit `.semgrepignore`.
+  new `nosemgrep`, `nosec`, `noqa` or similar comment. Claude cannot edit `.semgrepignore`.
 - **What it does not find.** The free edition follows data within one function, not across functions or files. It has no rules for some
   languages in a ruleset; the report then warns `not run` for those files. Keep the pipeline scan and code review.
 - **Results:** ERROR and WARNING results fail; INFO results are listed only. If Semgrep is missing or cannot get its rules, the result is
@@ -527,7 +527,8 @@ tests/                                 offline tests (CI on macOS, Windows and L
   wrote unsafe Python, got the finding back twice, fixed it, and the rescan passed. Go and Python were also scanned with
   Semgrep's own Go and Python rules from a local copy; a scan of a very small repository took 5 to 7 seconds. With the default rules from semgrep.dev it found
   planted flaws in Python, JavaScript, PHP, Ruby, C#, Go and Java. `p/owasp-top-ten` alone missed the injection flaws in Go and Java,
-  so `p/default` was added. Not yet run with a live model or on a Mac.
+  so `p/default` was added. On a Mac (Apple silicon, 30 Dec 2026) a live Claude wrote
+  unsafe Go code when asked to, got two findings back, and fixed them in one round; each scan took 3 to 5 seconds. Not yet used in daily work.
 - **Agent audit log** (v1.9.0): checked by the automated tests only. Not yet used in daily work on a Mac or Windows PC.
 
 ## Roadmap

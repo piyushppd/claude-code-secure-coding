@@ -199,7 +199,7 @@ SECURITY_AUDIT_HIDE_TOOLS=semgrep audit full; ok "semgrep: not installed is BLOC
 stub uname 'echo x86_64'; ok "semgrep: Intel Mac gets the last version built for it" "uv tool install --force semgrep==1.182.1" "$(OSTYPE=darwin25; . "$BIN/platform.sh"; install_hint semgrep)"; rm "$STUB/uname"
 SECURE_CODING_SEMGREP=off audit full; ok "semgrep: turned off does not block" 0 "$RC"; has "semgrep: report says it is off" '\| Semgrep \| OFF \|' "$REP"
 has "semgrep: off, and nothing else scanned the code" '\| SAST \| NOT RUN \|' "$REP"; has "semgrep: off, warning names the language" 'no scanner checked.*\.py' "$REP"
-: > "$SG_DIR/argv"; audit full; ok "semgrep: no results passes" 0 "$RC"; has "semgrep: summary row" '\| Semgrep \| PASS \|' "$REP"
+: > "$SG_DIR/argv"; audit full; ok "semgrep: no results passes" 0 "$RC"; has "report: no dependency audit is not a PASS" 'Dependency Audit \| NOT RUN' "$REP"; has "semgrep: summary row" '\| Semgrep \| PASS \|' "$REP"
 has "semgrep: metrics off" '--metrics=off' "$SG_DIR/argv"; has "semgrep: default rules" '--config p/owasp-top-ten --config p/default' "$SG_DIR/argv"
 : > "$SG_DIR/argv"; SEMGREP_RULES='rules/local.yml, p/secrets' audit full
 has "semgrep: SEMGREP_RULES used" '--config rules/local.yml --config p/secrets' "$SG_DIR/argv"
@@ -217,7 +217,7 @@ has "semgrep: changed files only, new results only" '--baseline-commit HEAD \./a
 echo "$SG_BAD" > "$SG_DIR/out.json"; audit changed; ok "semgrep: finding fails (changed)" 1 "$RC"
 sed 's/app.py/other.py/' <<< "$SG_BAD" > "$SG_DIR/out.json"; audit changed; ok "semgrep: result in an unchanged file is left out" 0 "$RC"
 rm "$SG_DIR/out.json"; : > "$SG_DIR/argv"; echo 'a b/' > .semgrepignore; audit changed; ok "semgrep: .semgrepignore applies to changed files" 0 "$(grep -c new.go "$SG_DIR/argv")"; rm .semgrepignore
-echo '{"results":[],"errors":[],"paths":{"scanned":["app.py"]}}' > "$SG_DIR/out.json"; audit full; has "semgrep: a language without rules is not reported as clean" 'SAST \| PASS \(not run: \.go\)' "$REP"
+echo '{"results":[],"errors":[],"paths":{"scanned":["app.py"]}}' > "$SG_DIR/out.json"; audit full; has "semgrep: a language without rules is not reported as clean" 'SAST \| SEMGREP ONLY \(not run: \.go\)' "$REP"
 echo 'w=1 # nosemgrep: a.b' >> app.py; audit changed; ok "semgrep: a new suppression does not fail" 0 "$RC"; has "semgrep: a new suppression is listed" 'suppressions.*app.py:3' "$REP"
 rm "$SG_DIR/out.json"; echo 7 > "$SG_DIR/rc"; audit changed; ok "semgrep: error is BLOCKED (changed)" 2 "$RC"
 ok "semgrep: tried again without the baseline" 1 "$(tail -1 "$SG_DIR/argv" | grep -vc baseline)"
@@ -347,7 +347,8 @@ echo x > "$OTHER/new.txt"; ok "0 rounds only warns" 0 "$(SECURE_CODING_FIX_ROUND
 rm "$OTHER"/leak*.txt; echo 'q=1' > "$OTHER/q.py"; echo "${SG_BAD/app.py/q.py}" > "$SG_DIR/out.json"
 ok "loop: Semgrep finding goes back to Claude" 2 "$(stop false)"; has "loop: finding is in the message" '\| semgrep \| q.py \| 3' "$T/out"
 rm "$SG_DIR/out.json"; echo 'q=2' > "$OTHER/q.py"; ok "loop: fixed code passes" 0 "$(stop true)"
-echo 'q=3 # nosemgrep: a' > "$OTHER/q.py"; ok "loop: suppression passes" 0 "$(stop false)"; has "loop: and the developer is told" 'systemMessage.*suppressions.*q.py:1' "$T/out"
+echo 'q=3 # nosemgrep: a' > "$OTHER/q.py"; ok "loop: suppression passes" 0 "$(stop false)"; echo 'q=4 # nosec B1' > "$OTHER/q.py"; stop false >/dev/null; has "loop: Bandit suppressions are shown too" 'systemMessage.*suppressions.*q.py:1' "$T/out"
+echo 'q=3 # nosemgrep: a' > "$OTHER/q.py"; stop false >/dev/null; has "loop: and the developer is told" 'systemMessage.*suppressions.*q.py:1' "$T/out"
 ok "commit gate tells the developer too" 1 "$(jq -n --arg d "$OTHER" '{cwd:$d,tool_name:"Bash",tool_input:{command:"git commit -m x"}}' | "$BASH_UNDER_TEST" "$BIN/hook-pretooluse-bash.sh" | jq -r .systemMessage | grep -c q.py:1)"
 
 echo "# session start"

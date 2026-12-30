@@ -7,7 +7,7 @@ pipeline scanners, DAST and security review still follow. Write code that is sec
 
 A coding task is complete only when the security gate passes or every remaining finding is documented.
 
-- A **Stop hook** scans your uncommitted changes when you finish (Semgrep and others). Fix what it reports at its cause;
+- A **Stop hook** scans your uncommitted changes when you finish (Semgrep and others): do not run them yourself. Fix what it reports at its cause;
   it scans again, up to 3 rounds. Add `nosemgrep` only if the developer agrees; otherwise explain the finding.
 - A **commit gate** re-runs the scan (including Java builds) before any `git commit` and denies it on findings.
 - Run the `/secure-coding:security-audit` skill (full audit, `SECURITY_AUDIT_REPORT.md`) before opening a pull request and

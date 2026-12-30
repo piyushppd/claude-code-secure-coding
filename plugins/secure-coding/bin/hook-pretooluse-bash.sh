@@ -119,7 +119,7 @@ if [[ "$C" =~ $RE_COMMIT ]]; then
     deny "Security commit gate: $SUMMARY. Read .security-audit/gate-report.md, fix or document each finding (SECURITY_AUDIT_REPORT.md), then retry the commit."
   fi
   audit_event commit-allowed commit-gate "$SUMMARY"
-  NOSEM="$(sed -n 's/^- \*\*\(New Semgrep suppressions.*\)$/\1/p' "$ROOT/.security-audit/gate-report.md" 2>/dev/null | tr -d '*')"
+  NOSEM="$(sed -n 's/^- \*\*\(New scanner suppressions.*\)$/\1/p' "$ROOT/.security-audit/gate-report.md" 2>/dev/null | tr -d '*')"
   [ -n "$NOSEM" ] && jq -n --arg m "Commit allowed. $NOSEM." '{systemMessage: $m}'
 fi
 exit 0

@@ -92,12 +92,13 @@ read_targets() { # read_targets < lines -> fills the targets array (bash 3.2 has
 changed_match() { grep -E "$1" "$CHANGED" 2>/dev/null; }
 
 # --- Result bookkeeping ------------------------------------------------------
-TOOLS_ROWS=""; FINDING_ROWS=""; NOTES=""
+TOOLS_ROWS=""; TOOLS_RAN=""; FINDING_ROWS=""; NOTES=""
 SCA="PASS"; SECRETS="PASS"; SAST="PASS"; IAC=""; BLOCKED=0
 SAST_EXT=" "   # file extensions that a code scanner really scanned
 
 md() { printf '%s' "$1" | tr '\n\r' '  ' | sed 's/|/\\|/g' | cut -c1-260; }
-add_tool()    { TOOLS_ROWS+="| $(md "$1") | \`$(md "${2//$ROOT\//}")\` | $3 |"$'\n'; }
+add_tool()    { [[ "$3" == SKIPPED* || "$3" == UNAVAILABLE ]] || TOOLS_RAN+="$1"$'\n'
+                TOOLS_ROWS+="| $(md "$1") | \`$(md "${2//$ROOT\//}")\` | $3 |"$'\n'; }
 # Accepted-risk register: .security-exceptions.tsv at the repo root, one per line:
 #   <finding id>\t<expiry YYYY-MM-DD>\t<ticket / PVR ref>\t<reason>
 # A finding whose Issue text contains an unexpired id is listed as Accepted and
@@ -762,23 +763,24 @@ elif [ -n "$SG_FILES" ]; then
   fi
 fi
 
-# New inline suppressions: not a failure, but the developer should know that a finding was silenced.
+# New inline suppressions, of any scanner: not a failure, but the developer should know that a finding was silenced.
+SUP_RE='nosem|#[[:space:]]*nosec|noqa|eslint-disable|SuppressFBWarnings'
 if [ "$SCOPE" != "full" ] && [ -n "$SG_FILES" ]; then
   NOSEM=$( {
     git rev-parse --verify -q HEAD >/dev/null && git -c core.quotePath=false diff --no-ext-diff --no-color -U0 HEAD -- | awk '
-      /^\+\+\+ /{f=substr($0,7); next} /^@@/{split($3,a,/[+,]/); n=a[2]+0; next} /^\+/{if (/nosem/) print f ":" n; n++}'
-    git -c core.quotePath=false ls-files -z --others --exclude-standard | xargs -0 grep -nIH 'nosem' /dev/null 2>/dev/null | cut -d: -f1,2
+      /^\+\+\+ /{f=substr($0,7); next} /^@@/{split($3,a,/[+,]/); n=a[2]+0; next} /^\+/{if ($0 ~ re) print f ":" n; n++}' re="$SUP_RE"
+    git -c core.quotePath=false ls-files -z --others --exclude-standard | xargs -0 grep -nIHE "$SUP_RE" /dev/null 2>/dev/null | cut -d: -f1,2
   } | grep -iE "\.($CODE_EXT|kts|vue|html?|sh|ya?ml|tf):" | sort -u)
-  [ -n "$NOSEM" ] && NOTES+="- **New Semgrep suppressions for the developer to review** (nosemgrep): $(printf '%s\n' "$NOSEM" | head -10 | paste -sd, - | sed 's/,/, /g')"$'\n'
+  [ -n "$NOSEM" ] && NOTES+="- **New scanner suppressions for the developer to review** (nosemgrep, nosec, noqa and similar): $(printf '%s\n' "$NOSEM" | head -10 | paste -sd, - | sed 's/,/, /g')"$'\n'
 fi
 
 # Never report a clean SAST for code that no scanner looked at.
-UNSCANNED=""
+UNSCANNED=""; SAST_NOTE=""
 for e in $(sed -nE "/\.gradle\.kts\$/d; s/.*\.($CODE_EXT)\$/\1/p" <<< "$SCOPE_FILES" | sort -u); do
   case "$SAST_EXT" in *" $e "*) ;; *) UNSCANNED+="${UNSCANNED:+ }.$e" ;; esac
 done
 if [ -n "$UNSCANNED" ]; then
-  if [ "$SAST" = "PASS" ] && [ -z "${SAST_EXT// /}" ]; then SAST="NOT RUN"; else SAST="$SAST (not run: $UNSCANNED)"; fi
+  SAST_NOTE=" (not run: $UNSCANNED)"
   NOTES+="- **WARNING: no scanner checked the code in these files**: $UNSCANNED. This report says nothing about their security."$'\n'
 fi
 
@@ -854,6 +856,13 @@ fi
 # Report
 # =============================================================================
 [ -n "$PY_DIRS$NODE_DIRS$MVN_DIRS$GRADLE_DIRS$OTHER_LOCKS" ] || NOTES+="- No Python, Node.js, Java or other lockfile-based project detected; no dependency audit or language-specific scanner ran."$'\n'
+# PASS only for a check that ran.
+ran() { grep -qE "$1" <<< "$TOOLS_RAN"; }
+[ "$SCA" = PASS ] && ! ran 'audit|Dependency-Check|trivy fs' && SCA="NOT RUN"
+if [ "$SAST" = PASS ] && ! ran 'bandit|ruff|eslint|SpotBugs'; then
+  if [ -n "${SAST_EXT// /}" ]; then SAST="SEMGREP ONLY"; else SAST="NOT RUN"; SAST_NOTE=""; fi
+fi
+SAST="$SAST$SAST_NOTE"
 OVERALL="PASS"
 for v in "$SCA" "$SECRETS" "${SAST%% *}" "$IAC" "$SEMGREP" "$SONAR"; do
   [ "$v" = "FAIL" ] && OVERALL="FAIL"

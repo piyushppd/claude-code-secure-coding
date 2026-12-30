@@ -48,7 +48,7 @@ SUMMARY="$("$HERE/security-audit.sh" --scope changed --fast --report "$REPORT" 2
 RC=$?
 finish() { # finish [MESSAGE] -> let Claude stop, and show the developer MESSAGE and any new suppressions
   local m="${1:-}" s
-  s="$(sed -n 's/^- \*\*\(New Semgrep suppressions.*\)$/\1/p' "$REPORT" 2>/dev/null | tr -d '*')"
+  s="$(sed -n 's/^- \*\*\(New scanner suppressions.*\)$/\1/p' "$REPORT" 2>/dev/null | tr -d '*')"
   rm -f "$ROUNDS"
   [ $RC -le 1 ] && printf '%s' "$STATE" > "$DONE"   # after BLOCKED, scan again: the tool may be installed by then
   [ -n "$s" ] && m="${m:+$m }$s."
