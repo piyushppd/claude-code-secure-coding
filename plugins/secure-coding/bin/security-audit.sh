@@ -686,7 +686,7 @@ fi
 # =============================================================================
 # 7. Semgrep Community Edition - every language, every scope, on by default
 #    Rules: SEMGREP_RULES, comma-separated local files, folders or registry ids;
-#    default p/owasp-top-ten, which Semgrep downloads from semgrep.dev. Metrics
+#    default p/owasp-top-ten and p/default, downloaded from semgrep.dev. Metrics
 #    are off. ERROR/WARNING results fail; INFO results are listed. Missing, or
 #    unable to run: BLOCKED. SECURE_CODING_SEMGREP=off turns it off (reported).
 #    Changed scope: only results that are not in the last commit already.
@@ -708,7 +708,7 @@ elif [ -n "$SG_FILES" ]; then
   SEMGREP="PASS"; rep=".security-audit/semgrep.json"
   [ "$PLATFORM" = windows ] && export PYTHONUTF8=1   # Semgrep on Windows needs it to read UTF-8 rules and source
   sg_cmd=(semgrep scan --metrics=off --disable-version-check --quiet --json --output "$rep")
-  IFS=',' read -r -a sg_rules <<< "${SEMGREP_RULES:-p/owasp-top-ten}"
+  IFS=',' read -r -a sg_rules <<< "${SEMGREP_RULES:-p/owasp-top-ten,p/default}"
   for r in "${sg_rules[@]}"; do
     r="$(printf '%s' "$r" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"; [ -n "$r" ] && sg_cmd+=(--config "$r")
   done
@@ -853,7 +853,7 @@ fi
 # =============================================================================
 # Report
 # =============================================================================
-[ -n "$PY_DIRS$NODE_DIRS$MVN_DIRS$GRADLE_DIRS$OTHER_LOCKS" ] || NOTES+="- No Python, Node.js, Java or other lockfile-based project detected; no dependency audit or language SAST ran."$'\n'
+[ -n "$PY_DIRS$NODE_DIRS$MVN_DIRS$GRADLE_DIRS$OTHER_LOCKS" ] || NOTES+="- No Python, Node.js, Java or other lockfile-based project detected; no dependency audit or language-specific scanner ran."$'\n'
 OVERALL="PASS"
 for v in "$SCA" "$SECRETS" "${SAST%% *}" "$IAC" "$SEMGREP" "$SONAR"; do
   [ "$v" = "FAIL" ] && OVERALL="FAIL"

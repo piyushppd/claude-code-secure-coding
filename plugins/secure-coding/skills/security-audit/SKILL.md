@@ -31,7 +31,7 @@ dependency lockfiles of other ecosystems (Go, Rust, .NET, Ruby, PHP, Dart, Swift
 Exit code 0 = PASS, 1 = FAIL (findings), 2 = BLOCKED (a required tool is unavailable).
 
 **Semgrep** (free Community Edition) runs on every language by default (rules from `SEMGREP_RULES`, default
-`p/owasp-top-ten`, metrics off). ERROR and WARNING results fail; INFO results are listed. If it is missing or cannot
+`p/owasp-top-ten,p/default`, metrics off). ERROR and WARNING results fail; INFO results are listed. If it is missing or cannot
 download its rules, the audit is BLOCKED. A developer can turn it off with `SECURE_CODING_SEMGREP=off`; never set that
 yourself. The report then shows `Semgrep | OFF`, and `NOT RUN` for languages that nothing scanned: repeat both in chat.
 

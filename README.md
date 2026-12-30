@@ -303,7 +303,7 @@ The commit gate runs the same scan, because Claude can commit before its turn en
   |---|---|---|
   | `SECURE_CODING_SEMGREP` | `on` | `off` turns Semgrep off everywhere in the plugin. The report says `Semgrep: OFF`, and `SAST: NOT RUN` when nothing else scanned the code. |
   | `SECURE_CODING_FIX_ROUNDS` | `3` | Fix rounds per task, for all scanners. `0` only warns. Claude Code has its own limit on repeated rounds too. |
-  | `SEMGREP_RULES` | `p/owasp-top-ten` | Comma-separated registry ids, rule files or folders. |
+  | `SEMGREP_RULES` | `p/owasp-top-ten,p/default` | Comma-separated registry ids, rule files or folders. The GitHub Actions and pre-commit templates use only `p/owasp-top-ten`, so they can report less. |
 
 - **False positives are your decision.** About 30% of Semgrep's findings were false positives in [our Java
   benchmark](evals/semgrep-owasp-benchmark/README.md). Claude is told to explain a doubtful finding and not to silence it. If you agree, it adds
@@ -523,8 +523,9 @@ tests/                                 offline tests (CI on macOS, Windows and L
   way before its release, with the default SSP profile.
 - **Semgrep in the coding loop** (Linux, 30 Dec 2026, Semgrep 1.190.0 and Claude Code 2.1.358): the real CLI with a scripted model
   wrote unsafe Python, got the finding back twice, fixed it, and the rescan passed. Go and Python were also scanned with
-  Semgrep's own Go and Python rules from a local copy; a scan of a very small repository took about 7 seconds. Not yet run with a live model, on
-  a Mac, or with `p/owasp-top-ten` downloaded from semgrep.dev.
+  Semgrep's own Go and Python rules from a local copy; a scan of a very small repository took 5 to 7 seconds. With the default rules from semgrep.dev it found
+  planted flaws in Python, JavaScript, PHP, Ruby, C#, Go and Java. `p/owasp-top-ten` alone missed the injection flaws in Go and Java,
+  so `p/default` was added. Not yet run with a live model or on a Mac.
 - **Agent audit log** (v1.9.0): checked by the automated tests only. Not yet used in daily work on a Mac or Windows PC.
 
 ## Roadmap

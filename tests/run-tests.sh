@@ -199,7 +199,7 @@ SECURITY_AUDIT_HIDE_TOOLS=semgrep audit full; ok "semgrep: not installed is BLOC
 SECURE_CODING_SEMGREP=off audit full; ok "semgrep: turned off does not block" 0 "$RC"; has "semgrep: report says it is off" '\| Semgrep \| OFF \|' "$REP"
 has "semgrep: off, and nothing else scanned the code" '\| SAST \| NOT RUN \|' "$REP"; has "semgrep: off, warning names the language" 'no scanner checked.*\.py' "$REP"
 : > "$SG_DIR/argv"; audit full; ok "semgrep: no results passes" 0 "$RC"; has "semgrep: summary row" '\| Semgrep \| PASS \|' "$REP"
-has "semgrep: metrics off" '--metrics=off' "$SG_DIR/argv"; has "semgrep: default OWASP rules" '--config p/owasp-top-ten' "$SG_DIR/argv"
+has "semgrep: metrics off" '--metrics=off' "$SG_DIR/argv"; has "semgrep: default rules" '--config p/owasp-top-ten --config p/default' "$SG_DIR/argv"
 : > "$SG_DIR/argv"; SEMGREP_RULES='rules/local.yml, p/secrets' audit full
 has "semgrep: SEMGREP_RULES used" '--config rules/local.yml --config p/secrets' "$SG_DIR/argv"
 echo "$SG_BAD" > "$SG_DIR/out.json"; audit full; ok "semgrep: ERROR result fails" 1 "$RC"
