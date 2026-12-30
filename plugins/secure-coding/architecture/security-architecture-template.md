@@ -8,6 +8,10 @@ SSP profile: keep the default until a person confirms it or chooses another, the
 Cloud (`user:2026-01-31`). Add a second one before the brackets with +, for example Medium-Risk Cloud + Generative AI
 (default, to be confirmed by the system owner). Leave the SSP source row as it is. -->
 
+**Handling:** This document describes the system's defences and weaknesses. Keep it, its diagram and its two model files in a
+private repository that is approved for the data classification below, share them only with people who need them, and do not
+publish them.
+
 | Item | Value |
 |---|---|
 | Status | Draft for human review |
