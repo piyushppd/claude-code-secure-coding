@@ -403,8 +403,9 @@ tests/                                 offline tests (CI on macOS, Windows and L
   run on a Mac, and the registry ruleset `p/owasp-top-ten` was not reachable from the test machine.
 - **Security architecture document** (Linux, 23 Dec 2026): unit tests, and one walk-through on a small fictional AWS
   project with a draw.io baseline and planted changes. Run through the installed plugin (v1.6.0) on a Mac on 30 Dec 2026, on a dummy single page app: it found
-  all three planted changes. The draw.io diagram (v1.7.0) was rendered in draw.io's own viewer on Linux for three
-  models; the command has not yet written one on a Mac.
+  all three planted changes. On the same day v1.7.0 was run on that Mac before its release, loaded
+  with `--plugin-dir`: the command wrote the draw.io diagram without being asked, with every change marked, and the same
+  file displayed correctly in draw.io's own viewer on Linux. Not yet run after a marketplace install of v1.7.0.
 
 ## Roadmap
 

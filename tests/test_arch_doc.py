@@ -303,6 +303,7 @@ class ArchDocTests(unittest.TestCase):
         self.write("app.py", "not an architecture file\n")
         ref = self.commit()
         self.write("compose.yaml", "services: {}\n")
+        self.write(DIAGRAM, GRAPH)
         code, out = self.run_tool("delta", self.write(MODEL, {"items": NOW}))
         self.assertEqual(code, 0, out)
         self.assertIn("component:db | changed | db | zone: private -> public", out)
@@ -314,6 +315,7 @@ class ArchDocTests(unittest.TestCase):
         self.assertRegex(out, rf"- main.tf: {ref} \d{{4}}-\d\d-\d\d\n")
         self.assertIn("- compose.yaml: never committed", out)
         self.assertNotIn("app.py", out)
+        self.assertNotIn(DIAGRAM, out)
 
     def test_every_change_must_be_explained(self):
         self.baseline()

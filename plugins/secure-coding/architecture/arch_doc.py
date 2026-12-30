@@ -420,7 +420,7 @@ def delta(root, model):
         return 0
     names = set(filter(None, changed.split("\0")))
     names |= set(filter(None, (git_out(root, "ls-files", "-z", "--others", "--exclude-standard") or "").split("\0")))
-    names -= {BASELINE, DEFAULT_OUTPUT, model_path(DEFAULT_OUTPUT)}
+    names -= {BASELINE, DEFAULT_OUTPUT, model_path(DEFAULT_OUTPUT), diagram_path(DEFAULT_OUTPUT)}
     for name in sorted(names):
         # categorise() reads nothing from a deleted file, so its name alone decides.
         if not is_secret_path(name) and categorise(root, name):
