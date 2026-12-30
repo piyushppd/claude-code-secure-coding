@@ -193,7 +193,7 @@ class ArchDocTests(unittest.TestCase):
         self.assertIn("is out of date", self.check()[1])
 
     # --- check
-    def document(self, rows=None, delta=()):
+    def document(self, rows=None, delta=(), profile="To be confirmed by the system owner"):
         """The template filled in: every control Unknown, except those in `rows` {id: (status, how, evidence, action)}."""
         lines, skip = [], False
         for line in TEMPLATE.splitlines():
@@ -202,7 +202,9 @@ class ArchDocTests(unittest.TestCase):
                 cells = arch_doc.split_row(line) if line.startswith("|") else []
                 if cells and arch_doc.CONTROL_ID.match(cells[0]):
                     values = (rows or {}).get(cells[0], ("Unknown", "Not in the sources.", "-", "Ask the owner"))
-                    line = "| " + " | ".join([cells[0], cells[1], *values]) + " |"
+                    line = "| " + " | ".join([cells[0], cells[1], "To be confirmed", *values]) + " |"
+                elif line.startswith("| SSP profile |"):
+                    line = f"| SSP profile | {profile} |"
                 elif line.startswith("| <<type:id>>"):
                     line = "\n".join("| " + " | ".join(r) + " |" for r in delta)
                 lines.append(arch_doc.re.sub(r"<<[^<>]+>>", "text", line))
@@ -259,6 +261,60 @@ class ArchDocTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn(message, out)
 
+    # --- SSP profiles and levels
+    def test_profile_data_matches_the_template(self):
+        ssp = arch_doc.load_profiles()
+        rows = {cells[0]: cells[1] for _, cells in arch_doc.parse_doc(TEMPLATE)[1]}
+        outside = {c for c in ssp["titles"] if c.startswith(("PM-", "HR-"))}
+        self.assertEqual(rows, {c: t for c, t in ssp["titles"].items() if c not in outside})
+        listed = " ".join(TEMPLATE.split("## 18.")[1].split())
+        for control in outside:
+            self.assertIn(f"{control} {ssp['titles'][control]}", listed)
+        for control, title in ssp["not_in_a_profile"].items():
+            self.assertIn(f"{control} {title}", listed)
+        # The number of controls that each published page states or lists.
+        self.assertEqual({name: len(p["levels"]) for name, p in ssp["profiles"].items()},
+                         {"Low-Risk Cloud": 118, "Low-Risk On-Premises": 104, "Low-Risk SaaS": 50, "Medium-Risk Cloud": 118,
+                          "Medium-Risk SaaS": 54, "High-Risk Cloud CII": 138, "Generative AI": 15, "Sandbox": 117})
+
+    def test_levels_follow_the_confirmed_profile(self):
+        doc = self.document(profile="Medium-Risk Cloud (`user:2026-01-31`) + Generative AI")
+        code, out = self.run_tool("check", doc)
+        self.assertEqual(code, 1)
+        self.assertIn("level 'To be confirmed' does not match", out)
+        self.assertIn("DC-1 is not in the confirmed SSP profile", out)
+        code, out = self.run_tool("levels", doc)
+        self.assertEqual(code, 0, out)
+        self.assertIn("DC-1", out)
+        text = Path(doc).read_text()
+        self.assertIn("| AS-7 | Access Control Check Enforcement | 0 |", text)
+        self.assertIn("| AS-13 | Exposure of Internal System Details | 2 |", text)
+        self.assertIn("| GA-9 | External AI API services - Data classification | 0 |", text)
+        self.assertNotIn("| DC-1 |", text)
+        code, out = self.run_tool("check", doc)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("is not confirmed", out)
+        self.run_tool("levels", doc)
+        self.assertEqual(Path(doc).read_text(), text)
+
+    def test_unconfirmed_or_unknown_profile(self):
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("no status can be read as compliant", out)
+        code, out = self.check(profile="Medium Risk")
+        self.assertEqual(code, 1)
+        self.assertIn("SSP profile 'Medium Risk' is not one of", out)
+
+    def test_ids_outside_every_profile_fail(self):
+        text = Path(self.document()).read_text()
+        self.assertIn("DP-7", text)  # section 18 may name it
+        for control, message in (("DP-7", "in the SSP catalogue but in no published security profile"),
+                                 ("DP-9", "not a control in any published SSP profile")):
+            gap = f"| 2 | Data leaves | Exposure | Stop it | System owner | {control} |\n"
+            code, out = self.run_tool("check", self.write(DOC, text.replace("\n## 17.", gap + "\n## 17.")))
+            self.assertEqual(code, 1)
+            self.assertIn(f"{control} is {message}" if control == "DP-7" else message, out)
+
     def test_custom_template(self):
         template = self.write("template.md", "## Our section\n\n| XY-1 | Our rule | a | b | c | d |\n")
         doc = self.write(DOC, "## Our section\n\n| XY-1 | Our rule | Gap | None. | - | Add it |\n")
@@ -275,7 +331,7 @@ class ArchDocTests(unittest.TestCase):
     def delta_rows(self, ref):
         return [["component:db", "Changed", "private", "public", "Higher: reachable from the internet.", "NS-1", ref, "Pending"],
                 ["component:batch", "Not built yet", "job", "-", "No change until it is built.", "-", "-", "Pending"],
-                ["service:mail", "Added", "-", "mail", "Higher: personal data leaves the system.", "DP-7", ref, "Pending"]]
+                ["service:mail", "Added", "-", "mail", "Higher: personal data leaves the system.", "DP-1", ref, "Pending"]]
 
     def test_baseline_is_recorded_once(self):
         code, out = self.baseline()

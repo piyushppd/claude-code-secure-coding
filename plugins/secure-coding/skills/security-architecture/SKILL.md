@@ -45,8 +45,10 @@ masking).
 ## 3. Ask once
 
 If any of these is missing from the sources, ask the user in **one** message: data classification, SSP profile, hosting
-(cloud, on-premises, SaaS), whether it is internet-facing, and any missing diagram or observability spec. If the user does
-not know, write "To be confirmed by the system owner" and carry on.
+(cloud, on-premises, SaaS), whether it is internet-facing, and any missing diagram or observability spec. For the
+SSP profile offer the published names: Low-Risk Cloud, Low-Risk On-Premises, Low-Risk SaaS, Medium-Risk Cloud, Medium-Risk
+SaaS, High-Risk Cloud CII, Sandbox, with Generative AI added if the system uses it. If the user does not know, write "To be
+confirmed by the system owner" and carry on.
 
 ## 4. Compare with the baseline
 
@@ -137,12 +139,51 @@ decisions and approvals. If a person's text conflicts with a source, keep it and
   a gap.
 - Infrastructure code shows what is meant to be deployed. Do not say that it is running in production.
 
+**Judge the control statement, not the title.** A title is wider than its control. Before you choose a status, ask what the
+published statement requires, of whom, and of what:
+
+1. **Is its subject in this system?** If the sources or the user show that the subject does not exist (no privileged
+   accounts, no public users, no uploads), use *Not applicable*, explain it as "until <subject> exists", and cite what shows it. If nothing
+   shows it either way, use *Unknown*.
+2. **Rate only what the statement asks for.** Something useful that it does not ask for never lowers the status: write it
+   under Next action as "Hardening:".
+3. **One finding, one main control.** Rate the control that covers the root cause. In the others, refer to that row instead of
+   repeating the gap.
+4. **Say when a link is your reading.** If the control does not name the finding, start with "Our mapping:" and say what the
+   statement covers. If no control fits, write "No matching SSP control" in Related controls and explain it under Gaps. Never
+   use the nearest title instead.
+5. **For controls about sensitive data,** name the data that is, or could be, affected.
+
+Controls that are often read too widely (wording read 30 Dec 2026; for other controls use the
+[live catalogue](https://info.standards.tech.gov.sg/control-catalog/) if you are unsure):
+
+| Control | The statement covers | It does not cover |
+|---|---|---|
+| AC-2 | MFA at login for the account types that the agency sets (default: privileged) | A system with no login: rate the missing authentication under AC-10 |
+| AC-10 | Identity and device-based access to private organisational resources | Permission checks inside the application (AS-7) |
+| AS-7 | Access checks on every *authenticated* request | Missing authentication (AC-10) |
+| AS-13 | Internal details disclosed to *public users* | Details that only internal users can see: a hardening note |
+| LM-4 | User account activity and system audit events, for example sign-ins, access changes, administrator actions and cloud audit logs | An audit trail of business records: "Our mapping:" |
+| LM-6 | A log of requests to a firewall, load balancer, proxy or web server | Who the user was; how long logs are kept (LM-8) |
+| LM-19 | Masking classified or sensitive data before it is logged or shared. The guidance names host names, IP addresses, personal data, credentials and API keys | Logs shown to hold none of these |
+
 **Citations.** In the Evidence column, and in body text as ``(source: `path`)``, cite with backticks: `` `infra/rds.tf:14` ``,
 `` `infra/rds.tf:14-20` ``, `` `docs/overview.png` ``, or `` `user:2026-01-31` `` for something the user told you, with
 today's date. Paths are relative to the repository root. Put `-` in a cell with nothing to say.
 
 **Never write** secret values, connection strings with credentials, or personal data. Name the variable or secret store
 instead. Leave out account numbers and internal IP addresses unless the user asks for them.
+
+**Levels.** Copy the profile name the user confirmed into the SSP profile row, exactly as the template's guide says; never pick
+a profile or a classification yourself. Then let the script fill the Level column. It also removes the rows of controls that
+are not in the confirmed profile:
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/../../architecture/arch_doc.py" levels docs/security-architecture.md
+```
+
+If a document from an older version has no Level column, move its text into the current template's rows and keep what people
+wrote.
 
 **Do not** claim IM8, SSP or CSA compliance, state control levels or parameter values from memory, accept a risk, name an
 approver, or fill in the Review and approval table.

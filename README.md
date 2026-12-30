@@ -155,8 +155,8 @@ its expiry date. Secrets use `.gitleaks.toml` / `.gitleaksignore`; SAST uses inl
 
 Run `/secure-coding:security-architecture` in a repository. Claude reads the README files, diagrams (draw.io, Mermaid,
 PlantUML, PNG, SVG, PDF), observability specs, infrastructure code, API definitions and pipeline, asks once for anything
-missing, and writes `docs/security-architecture.md` and an editable draw.io diagram: overview with trust boundaries, data flows, 110 controls in ten
-sections, key threats, gaps and sources. Needs Python 3.9 or later; no other tools.
+missing, and writes `docs/security-architecture.md` and an editable draw.io diagram: overview with trust boundaries, data flows, the controls of your SSP
+profile in ten sections, key threats, gaps and sources. Needs Python 3.9 or later; no other tools.
 
 - **Evidence, not guesses.** Each control is Implemented, Documented, Partial, Gap, Unknown or Not applicable.
   *Implemented* must cite code or configuration; a statement in a document is only *Documented*; anything the sources do
@@ -166,13 +166,16 @@ sections, key threats, gaps and sources. Needs Python 3.9 or later; no other too
   colours and labels for what was added, changed or not found since the baseline. Open it at
   [app.diagrams.net](https://app.diagrams.net) or in the draw.io desktop app. Once a person saves it there, the command no
   longer replaces it.
-- **Not a compliance statement.** Control ids and titles come from the public
-  [SSP control catalogue](https://info.standards.tech.gov.sg/control-catalog/) (read Dec 2026). Levels and parameter
-  values depend on your SSP profile: take them from the live site. The document supports a System Security Plan; it does
-  not replace one.
+- **Controls and levels from the published profiles.** Rows cover the eight security
+  [SSP profiles](https://info.standards.tech.gov.sg/ssp/) (IM8 Reform), as updated on 19 Nov 2026 (Generative AI: 11 Nov) and
+  read on 30 Dec 2026. Once a person confirms the profile, a script fills the Level column and removes controls outside that
+  profile; until then every level is *To be confirmed*. The check rejects a control id that no profile holds. Programme
+  management and human resource controls are listed by name but not assessed.
+- **Not a compliance statement.** Parameter values such as days and account types are set by your agency. Check the live site
+  before you submit anything. The document supports a System Security Plan; it does not replace one.
 - **Your own template.** Save it as `docs/security-architecture-template.md` or name it when you run the command. Start
   from [the built-in one](plugins/secure-coding/architecture/security-architecture-template.md). Keep `## ` headings and
-  six-column control rows, because the check reads them.
+  the control columns (with or without Level), because the check reads them.
 - **What leaves your computer.** The helper script makes no network calls. Claude reads the files through your normal Claude
   Code session, so use it only on material your organisation allows in that session. Files that may hold secrets are
   skipped. The finished document describes your defences and weaknesses: do not put it in a public repository.
@@ -405,7 +408,8 @@ tests/                                 offline tests (CI on macOS, Windows and L
   project with a draw.io baseline and planted changes. Run through the installed plugin (v1.6.0) on a Mac on 30 Dec 2026, on a dummy single page app: it found
   all three planted changes. On the same day v1.7.0 was run on that Mac before its release, loaded
   with `--plugin-dir`: the command wrote the draw.io diagram without being asked, with every change marked, and the same
-  file displayed correctly in draw.io's own viewer on Linux. Not yet run after a marketplace install of v1.7.0.
+  file displayed correctly in draw.io's own viewer on Linux. The SSP profile levels and
+  status rules (v1.8.0) have unit tests only.
 
 ## Roadmap
 
