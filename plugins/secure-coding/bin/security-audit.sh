@@ -740,7 +740,7 @@ elif [ -n "$SG_FILES" ]; then
     SEMGREP=""; NOTES+="- **Semgrep had nothing to scan**: .semgrepignore covers every changed file."$'\n'
   elif [ $sg_ok -eq 0 ]; then
     add_tool semgrep "$cmd" "ERROR (rc=$rc)"; mark SEMGREP UNAVAILABLE
-    NOTES+="- **semgrep error** (often: the rules could not be downloaded from semgrep.dev; try again, or set SEMGREP_RULES to a local rules file): see .security-audit/semgrep.log"$'\n'
+    NOTES+="- **semgrep error** (often: the rules could not be downloaded from semgrep.dev; try again, or set SEMGREP_RULES to a local rules file)$( [ "$PLATFORM" = macos ] && [ "$(uname -m)" = x86_64 ] && echo ", or this version has no build for Intel Macs; install the last one that has: $(install_hint semgrep)"): see .security-audit/semgrep.log"$'\n'
   else
     # Extensions that Semgrep had rules for and scanned
     SAST_EXT+="$(jq -r '.paths.scanned[]?' "$rep" | tr -d '\r' | sed -n 's/.*\.//p' | tr '[:upper:]' '[:lower:]' | sort -u | tr '\n' ' ') "

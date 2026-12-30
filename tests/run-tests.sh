@@ -195,7 +195,8 @@ echo "# semgrep"
 SG_BAD='{"results":[{"check_id":"python.lang.security.audit.subprocess-shell-true","path":"app.py","start":{"line":3},"extra":{"severity":"ERROR","message":"shell=True\nis dangerous"}}],"errors":[]}'
 SG_INFO='{"results":[{"check_id":"generic.info","path":"app.py","start":{"line":1},"extra":{"severity":"INFO","message":"note"}}],"errors":[]}'
 new_repo sg; echo 'x=1' > app.py
-SECURITY_AUDIT_HIDE_TOOLS=semgrep audit full; ok "semgrep: not installed is BLOCKED" 2 "$RC"; has "semgrep: install command given" 'uv tool install semgrep' "$REP"
+SECURITY_AUDIT_HIDE_TOOLS=semgrep audit full; ok "semgrep: not installed is BLOCKED" 2 "$RC"; has "semgrep: install command given" 'uv tool install (--force )?semgrep' "$REP"
+stub uname 'echo x86_64'; ok "semgrep: Intel Mac gets the last version built for it" "uv tool install --force semgrep==1.182.1" "$(OSTYPE=darwin25; . "$BIN/platform.sh"; install_hint semgrep)"; rm "$STUB/uname"
 SECURE_CODING_SEMGREP=off audit full; ok "semgrep: turned off does not block" 0 "$RC"; has "semgrep: report says it is off" '\| Semgrep \| OFF \|' "$REP"
 has "semgrep: off, and nothing else scanned the code" '\| SAST \| NOT RUN \|' "$REP"; has "semgrep: off, warning names the language" 'no scanner checked.*\.py' "$REP"
 : > "$SG_DIR/argv"; audit full; ok "semgrep: no results passes" 0 "$RC"; has "semgrep: summary row" '\| Semgrep \| PASS \|' "$REP"
@@ -354,7 +355,7 @@ echo "# session start"
 SS_OUT="$(PATH="/usr/bin:/bin" HOME=/nonexistent "$BASH_UNDER_TEST" "$BIN/session-start.sh" </dev/null)"
 ok "standards loaded" yes "$(printf '%s' "$SS_OUT" | grep -q '^# Secure coding standards' && echo yes)"
 [ -e /opt/homebrew/bin/semgrep ] || [ -e /usr/local/bin/semgrep ] ||   # found there by platform.sh on a developer's Mac
-ok "missing Semgrep is announced" yes "$(printf '%s' "$SS_OUT" | grep -q "missing:.* semgrep.*uv tool install semgrep" && echo yes)"
+ok "missing Semgrep is announced" yes "$(printf '%s' "$SS_OUT" | grep -q "missing:.* semgrep.*uv tool install .*semgrep" && echo yes)"
 ok "but not when it is turned off" 0 "$(SECURE_CODING_SEMGREP=off PATH="/usr/bin:/bin" HOME=/nonexistent "$BASH_UNDER_TEST" "$BIN/session-start.sh" </dev/null | grep -c "missing:.*semgrep")"
 ok "standards fit inline (<9800 chars, with tool warning)" yes "$([ "$(printf '%s' "$SS_OUT" | wc -m)" -lt 9800 ] && echo yes)"
 

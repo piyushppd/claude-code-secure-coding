@@ -63,6 +63,8 @@ looks in all of their folders and on `PATH`.
 
 **Semgrep is required by default** from v1.10.0. Do not run `semgrep login`: the plugin uses only the free edition. An existing Homebrew
 installation works too, although [Semgrep's own guide](https://docs.semgrep.dev/getting-started/quickstart-ce) recommends `uv` or `pipx`.
+**Intel Mac:** run `uv tool install semgrep==1.182.1` instead. Newer versions (1.183.0 to 1.190.0 checked on 30 Dec 2026) have no build for Intel
+Macs: they install, but every scan fails.
 The computer must reach `semgrep.dev`, where Semgrep downloads its rules on each run.
 
 Only Java projects need `openjdk@21`, `maven` and `gradle`; remove those lines from the Brewfile if you don't use Java. On Windows, install
@@ -443,7 +445,7 @@ The agent audit log is on wherever the plugin is. To fix its settings for everyo
 | Dependency-Check error | Set `NVD_API_KEY`, and let the first database download finish. |
 | `trivy config error` | Trivy downloads its checks bundle (and, for dependencies, its vulnerability database) from `mirror.gcr.io` or `ghcr.io` on first use. Allow those hosts, or point Trivy at an internal mirror (`--checks-bundle-repository`, `--db-repository`). |
 | Too many `security/detect-object-injection` findings | Review them; suppress confirmed false positives inline with a `[SECURITY-TRADEOFF]` note. |
-| Every task or commit is **BLOCKED** because of Semgrep | Run `uv tool install semgrep`. If it is installed, open `.security-audit/semgrep.log`: usually semgrep.dev cannot be reached. |
+| Every task or commit is **BLOCKED** because of Semgrep | Run `uv tool install semgrep`. If it is installed, open `.security-audit/semgrep.log`: usually semgrep.dev cannot be reached, or an Intel Mac has a version newer than 1.182.1 (step 1). |
 | Commit blocked by an old, unrelated issue | The gate scans all uncommitted changes, and only Semgrep leaves out what the last commit already had. Fix it, or commit the unrelated change separately. |
 
 ## Windows notes

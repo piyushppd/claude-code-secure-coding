@@ -39,7 +39,9 @@ jobs:
           npm install --global @anthropic-ai/claude-code@2.1.358
       - name: Install Semgrep
         run: |
-          pipx install "semgrep==$SEMGREP_VERSION"
+          v="$SEMGREP_VERSION"
+          [ "$(uname -sm)" = "Darwin x86_64" ] && v=1.182.1   # the last release with a build for Intel Macs
+          pipx install "semgrep==$v"
           d="$(pipx environment --value PIPX_BIN_DIR)"
           if [ "$RUNNER_OS" = Windows ]; then cygpath -w "$d"; else echo "$d"; fi >> "$GITHUB_PATH"
       - name: Run the plugin in Claude Code
