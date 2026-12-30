@@ -351,6 +351,14 @@ class ArchDocTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn(f"{control} is {message}" if control == "DP-7" else message, out)
 
+    def test_handling_notice_is_required(self):
+        doc = self.document()
+        text = Path(doc).read_text()
+        code, out = self.run_tool("check", self.write(DOC, text.replace("**Handling:**", "Note:")))
+        self.assertEqual(code, 1)
+        self.assertIn("handling notice is missing", out)
+        self.assertIn(arch_doc.drawio.NOTICE, arch_doc.drawio.build({}, {}, "x"))
+
     def test_custom_template(self):
         template = self.write("template.md", "## Our section\n\n| XY-1 | Our rule | a | b | c | d |\n")
         doc = self.write(DOC, "## Our section\n\n| XY-1 | Our rule | Gap | None. | - | Add it |\n")
