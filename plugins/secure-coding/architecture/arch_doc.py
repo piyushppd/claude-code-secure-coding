@@ -6,6 +6,7 @@
   baseline MODEL      record the architecture the team agreed on, once, in docs/architecture-baseline.json
   delta MODEL         compare the current architecture model with that baseline
   draw MODEL          draw a model as a draw.io file next to it, marking the changes from the baseline
+  new DOC             create the document from the template, with the rows and levels of the SSP profile
   levels DOC          fill the Level column from the document's SSP profile row, and drop controls outside that profile
   check DOC           check a generated document: sections, control rows, levels, statuses, that each cited file exists,
                       and that every difference from the baseline is explained
@@ -600,6 +601,26 @@ def fill_levels(doc):
     return 0
 
 
+def new_document(root, doc, template, profile):
+    """Creates the document from the template. Never replaces a file."""
+    if not inside(root, doc):
+        raise ValueError("the document must be inside the repository")
+    if os.path.lexists(doc):
+        raise ValueError(f"{doc} already exists: update it, and run 'levels' if the profile changes")
+    with open(template, encoding="utf-8") as fh:
+        text = fh.read()
+    leveled = any(len(cells) == 7 for _, cells in parse_doc(text)[1])
+    if profile and leveled:
+        text = PROFILE_ROW.sub(lambda _: f"| SSP profile | {profile} |", text, count=1)
+    if leveled:
+        document_levels(text, load_profiles())  # stop on a wrong name before writing anything
+    os.makedirs(os.path.dirname(os.path.abspath(doc)), exist_ok=True)
+    with open(doc, "x", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    print(f"Created {doc}")
+    return fill_levels(doc) if leveled else 0
+
+
 def check_ssp(text, rows, ssp, levels):
     """Returns problems with SSP ids and levels: ids that no profile holds, and levels that do not match the profile."""
     problems, section, own = [], "", {number for number, _ in rows}
@@ -737,6 +758,10 @@ def main(argv=None):
     drw.add_argument("model")
     drw.add_argument("--output", help="default: the model's name with .drawio")
     sub.add_parser("levels").add_argument("doc")
+    new = sub.add_parser("new")
+    new.add_argument("doc")
+    new.add_argument("--template", default=TEMPLATE)
+    new.add_argument("--profile", help=f"the SSP profile row (default: {DEFAULT_PROFILE})")
     chk = sub.add_parser("check")
     chk.add_argument("doc")
     chk.add_argument("--template", default=TEMPLATE)
@@ -752,6 +777,8 @@ def main(argv=None):
             return delta(args.root, args.model)
         if args.command == "draw":
             return draw(args.root, args.model, args.output)
+        if args.command == "new":
+            return new_document(args.root, args.doc, args.template, args.profile)
         if args.command == "levels":
             return fill_levels(args.doc)
         return check(args.root, args.doc, args.template)

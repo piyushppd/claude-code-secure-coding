@@ -409,8 +409,8 @@ tests/                                 offline tests (CI on macOS, Windows and L
   project with a draw.io baseline and planted changes. Run through the installed plugin (v1.6.0) on a Mac on 30 Dec 2026, on a dummy single page app: it found
   all three planted changes. On the same day v1.7.0 was run on that Mac before its release, loaded
   with `--plugin-dir`: the command wrote the draw.io diagram without being asked, with every change marked, and the same
-  file displayed correctly in draw.io's own viewer on Linux. The SSP profile levels and
-  status rules (v1.8.0) have unit tests only.
+  file displayed correctly in draw.io's own viewer on Linux. v1.8.0 was run the same
+  way before its release, with the default SSP profile.
 
 ## Roadmap
 

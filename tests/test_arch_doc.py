@@ -303,6 +303,24 @@ class ArchDocTests(unittest.TestCase):
         self.run_tool("levels", doc)
         self.assertEqual(Path(doc).read_text(), text)
 
+    def test_new_document(self):
+        doc = str(self.root / "docs/new.md")
+        self.assertIn("is not one of", self.run_tool("new", doc, "--profile", "Medium")[1])
+        self.assertIn("inside the repository", self.run_tool("new", str(self.root.parent / "new.md"))[1])
+        self.assertFalse(Path(doc).exists())
+        code, out = self.run_tool("new", doc)
+        self.assertEqual(code, 0, out)
+        text = Path(doc).read_text()
+        self.assertIn(f"| SSP profile | {arch_doc.DEFAULT_PROFILE} |", text)
+        self.assertEqual(len(arch_doc.parse_doc(text)[1]), 112)
+        self.assertNotIn("<<level>>", text)
+        self.assertIn("- AC-10: ", out)
+        code, out = self.run_tool("new", doc)
+        self.assertEqual(code, 2)
+        self.assertIn("already exists", out)
+        self.assertEqual(self.run_tool("new", str(self.root / "docs/low.md"), "--profile", "Low-Risk SaaS (user:2026-01-31)")[0], 0)
+        self.assertIn("| Low-Risk SaaS (user:2026-01-31) |", (self.root / "docs/low.md").read_text())
+
     def test_unconfirmed_or_unknown_profile(self):
         code, out = self.check()
         self.assertEqual(code, 0, out)

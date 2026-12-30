@@ -119,7 +119,7 @@ a readable version of the recorded baseline with `draw docs/architecture-baselin
 
 ## 5. Write the document
 
-Copy the template's headings, tables and control rows exactly, fill every `<<placeholder>>`, and delete the guide
+Create the document with the `new` command below. Keep its headings, tables and control rows exactly, fill every `<<placeholder>>`, and delete the guide
 comments. If the output file already exists, read it first, update it, and keep text that people wrote, including
 decisions and approvals. If a person's text conflicts with a source, keep it and add the conflict to the open questions.
 
@@ -154,7 +154,7 @@ published statement requires, of whom, and of what:
    use the nearest title, or a control that is not in the document's SSP profile.
 5. **For controls about sensitive data,** name the data that is, or could be, affected.
 
-The `levels` command below prints a summary of each control's statement: rate against that. Where it is not precise enough,
+The `new` and `levels` commands below print a summary of each control's statement: rate against that. Where it is not precise enough,
 say so and point the reviewer to the [live catalogue](https://info.standards.tech.gov.sg/control-catalog/).
 
 Controls that are often read too widely (wording read 30 Dec 2026):
@@ -167,7 +167,7 @@ Controls that are often read too widely (wording read 30 Dec 2026):
 | AS-13 | Internal details disclosed to *public users* | Details that only internal users can see: a hardening note |
 | LM-4 | User account activity and system audit events, for example sign-ins, access changes, administrator actions and cloud audit logs | An audit trail of business records: "Our mapping:" |
 | LM-6 | A log of requests to a firewall, load balancer, proxy or web server | Who the user was; how long logs are kept (LM-8) |
-| LM-19 | Masking classified or sensitive data before it is logged or shared. The guidance names host names, IP addresses, personal data, credentials and API keys | Logs shown to hold none of these |
+| LM-19 | Masking classified or sensitive data before it is logged or shared. The guidance names host names, IP addresses, personal data, credentials and API keys | Logs shown to hold none of these; data that the application sends to another service and that is not a log |
 
 **Citations.** In the Evidence column, and in body text as ``(source: `path`)``, cite with backticks: `` `infra/rds.tf:14` ``,
 `` `infra/rds.tf:14-20` ``, `` `docs/overview.png` ``, or `` `user:2026-01-31` `` for something the user told you, with
@@ -181,8 +181,16 @@ confirms it. If the user chose or confirmed a profile, write its exact name with
 says. Add Generative AI if the system uses it. If the sources contradict the default (for example the system is SaaS or
 on-premises), keep it, and make the profile the first open question. Never choose a data classification yourself.
 
-Do this **before** you fill the control rows: copy the template, set the profile row, and let the script fill the Level column
-and remove the controls that are not in the profile. Run it again if the profile changes; copy missing rows from the template.
+**New document:** create it with the script **before** you write anything. It copies the template, keeps only the controls of the
+profile, fills the Level column and prints what each control asks for:
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/../../architecture/arch_doc.py" new docs/security-architecture.md
+```
+
+Add `--profile "Low-Risk Cloud (user:2026-01-31)"` for a profile the user named, and `--template FILE` for another template.
+
+**Existing document, or a changed profile:** set the profile row, copy any missing rows from the template, and run:
 
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/../../architecture/arch_doc.py" levels docs/security-architecture.md
