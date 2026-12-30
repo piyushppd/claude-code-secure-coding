@@ -6,8 +6,10 @@
   baseline MODEL      record the architecture the team agreed on, once, in docs/architecture-baseline.json
   delta MODEL         compare the current architecture model with that baseline
   draw MODEL          draw a model as a draw.io file next to it, marking the changes from the baseline
-  check DOC           check a generated document: sections, control rows, statuses, that each cited file exists, and
-                      that every difference from the baseline is explained
+  new DOC             create the document from the template, with the rows and levels of the SSP profile
+  levels DOC          fill the Level column from the document's SSP profile row, and drop controls outside that profile
+  check DOC           check a generated document: sections, control rows, levels, statuses, that each cited file exists,
+                      and that every difference from the baseline is explained
 
 A model is JSON: {"sources": ["docs/overview.drawio"], "items": [{"type": "flow", "id": "web-api", "name": "...",
 "source": "`infra/alb.tf:3`", "from": "web", "to": "api", "protocol": "HTTPS"}]}. All fields except type, id, name, source
@@ -34,6 +36,7 @@ import drawio
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(HERE, "security-architecture-template.md")
+PROFILES = os.path.join(HERE, "ssp-profiles.json")
 DEFAULT_OUTPUT = "docs/security-architecture.md"
 BASELINE = "docs/architecture-baseline.json"
 MAX_BYTES = 20 * 1024 * 1024
@@ -52,6 +55,9 @@ NOT_COMPARED = ("type", "id", "name", "source", "note")
 CHANGES = {"added": ("Added",), "changed": ("Changed",), "missing": ("Removed", "Not built yet")}
 
 CONTROL_ID = re.compile(r"^[A-Z]{2,4}-\d+$")
+PROFILE_ROW = re.compile(r"^\|\s*SSP profile\s*\|(.*)\|\s*$", re.M)
+UNCONFIRMED = "To be confirmed"
+DEFAULT_PROFILE = "Medium-Risk Cloud (default, to be confirmed by the system owner)"
 HEADING = re.compile(r"^## +(.+?)\s*$")
 CITATION = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
 ITEM_KEY = re.compile(r"^(" + "|".join(ITEM_TYPES) + r"):[a-z0-9][a-z0-9._-]*$")
@@ -536,6 +542,113 @@ def check_delta(root, doc, rows):
     return problems, notes
 
 
+def load_profiles():
+    with open(PROFILES, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def document_levels(text, ssp):
+    """Returns {control: level} for the SSP profiles named in the document's header, or None if it names none yet.
+
+    Where two profiles hold the same control, the stricter (lower) level counts.
+    """
+    row = PROFILE_ROW.search(text)
+    value = row.group(1).strip() if row else ""
+    if not value:
+        raise ValueError("the document needs a row '| SSP profile | ... |'")
+    if value.lower().startswith(UNCONFIRMED.lower()):
+        return None
+    known, levels = {name.lower(): name for name in ssp["profiles"]}, {}
+    for part in re.sub(r"\([^)]*\)", "", value).split("+"):
+        name = known.get(part.strip().lower())
+        if name is None:
+            raise ValueError(f"SSP profile '{part.strip()}' is not one of: {', '.join(ssp['profiles'])}. Until a person "
+                             f"confirms one, write '{DEFAULT_PROFILE}'")
+        for control, level in ssp["profiles"][name]["levels"].items():
+            levels[control] = min(level, levels.get(control, level))
+    return levels
+
+
+def fill_levels(doc):
+    """Writes the Level column. Rows for ids that are not SSP controls (the team's own) are left alone."""
+    ssp = load_profiles()
+    with open(doc, encoding="utf-8") as fh:
+        text = fh.read()
+    levels = document_levels(text, ssp)
+    lines, rows, dropped = text.splitlines(), parse_doc(text)[1], []
+    for number, cells in reversed(rows):
+        if cells[0] not in ssp["titles"] or len(cells) != 7:
+            continue
+        if levels is not None and cells[0] not in levels:
+            dropped.insert(0, cells[0])
+            del lines[number - 1]
+            continue
+        cells[2] = UNCONFIRMED if levels is None else str(levels[cells[0]])
+        lines[number - 1] = "| " + " | ".join(cells) + " |"
+    if dropped:  # a control table that lost all its rows
+        for i in reversed(range(len(lines))):
+            if lines[i].startswith("| Control | Title | Level |") and not "".join(lines[i + 2:i + 3]).startswith("|"):
+                del lines[i:i + 2]
+    with open(doc, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(lines) + "\n")
+    print("Levels: " + ("to be confirmed, because the SSP profile is not confirmed" if levels is None else
+                        f"filled from the copy of the published profiles read on {ssp['read']}"))
+    if dropped:
+        print(f"Rows removed, not in this profile: {', '.join(dropped)}")
+    print("\nWhat each control asks for (our summary of the published statement; 'set' means set by the agency):")
+    for control in (cells[0] for _, cells in rows if cells[0] in ssp["summaries"] and cells[0] not in dropped):
+        print(f"- {control}: {ssp['summaries'][control]}")
+    return 0
+
+
+def new_document(root, doc, template, profile):
+    """Creates the document from the template. Never replaces a file."""
+    if not os.path.realpath(doc).startswith(os.path.realpath(root).rstrip(os.sep) + os.sep):
+        raise ValueError("the document must be inside the repository")
+    if os.path.lexists(doc):
+        raise ValueError(f"{doc} already exists: update it, and run 'levels' if the profile changes")
+    with open(template, encoding="utf-8") as fh:
+        text = fh.read()
+    leveled = any(len(cells) == 7 for _, cells in parse_doc(text)[1])
+    if profile and leveled:
+        text = PROFILE_ROW.sub(lambda _: f"| SSP profile | {profile} |", text, count=1)
+    if leveled:
+        document_levels(text, load_profiles())  # stop on a wrong name before writing anything
+    os.makedirs(os.path.dirname(os.path.abspath(doc)), exist_ok=True)
+    with open(doc, "x", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    print(f"Created {doc}")
+    return fill_levels(doc) if leveled else 0
+
+
+def check_ssp(text, rows, ssp, levels):
+    """Returns problems with SSP ids and levels: ids that no profile holds, and levels that do not match the profile."""
+    problems, section, own = [], "", {number for number, _ in rows}
+    families = "|".join(sorted({control.split("-")[0] for control in ssp["titles"]}))
+    for number, line in enumerate(text.splitlines(), 1):
+        heading = HEADING.match(line)
+        section = heading.group(1) if heading else section
+        if not line.startswith("|") or "Outside this document" in section:
+            continue
+        for control in sorted(set(re.findall(rf"(?<![\w-])(?:{families})-\d+(?![\w-])", re.sub(r"`[^`]*`", "", line)))):
+            if control not in ssp["titles"]:
+                why = "is in the SSP catalogue but in no published security profile" if control in ssp["not_in_a_profile"] \
+                    else "is not a control in any published SSP profile"
+                problems.append(f"line {number}: {control} {why}: use a control that covers it, or 'No matching SSP control'")
+            elif levels is not None and control not in levels and number not in own:
+                problems.append(f"line {number}: {control} is not in the document's SSP profile: use a control that is, or "
+                                "'No matching SSP control'")
+    for number, cells in rows:
+        control = cells[0]
+        if control not in ssp["titles"] or len(cells) != 7:
+            continue
+        if levels is not None and control not in levels:
+            problems.append(f"line {number}: {control} is not in the document's SSP profile: run 'levels' to remove the row")
+        elif cells[2] != (UNCONFIRMED if levels is None else str(levels[control])):
+            problems.append(f"line {number}: {control} level '{cells[2]}' does not match the SSP profile row: run 'levels'")
+    return problems
+
+
 def check(root, doc, template):
     with open(doc, encoding="utf-8") as fh:
         text = fh.read()
@@ -562,19 +675,33 @@ def check(root, doc, template):
             problems.append(f"section missing: '{heading}'")
 
     titles = {cells[0]: cells[1] for _, cells in want_rows if len(cells) > 1}
+    # Templates with a Level column have 7 cells in a control row; a team's own template may leave it out.
+    width = 7 if any(len(cells) == 7 for _, cells in want_rows) else 6
+    if width == 7:
+        ssp, levels = load_profiles(), None
+        try:
+            levels = document_levels(text, ssp)
+            problems += check_ssp(text, rows, ssp, levels)
+        except ValueError as err:
+            problems.append(str(err))
+        if levels is not None:
+            titles = {control: title for control, title in titles.items()
+                      if control in levels or control not in ssp["titles"]}
+        if UNCONFIRMED.lower() in PROFILE_ROW.search(text + "\n| SSP profile | |").group(1).lower():
+            notes.append("a person has not confirmed the SSP profile, so no status can be read as compliant or non-compliant")
     seen, counts = set(), dict.fromkeys(STATUSES, 0)
     for number, cells in rows:
         control, where = cells[0], f"line {number}: {cells[0]}"
         if control in seen:
             problems.append(f"{where} is listed twice")
         seen.add(control)
-        if len(cells) != 6:
-            problems.append(f"{where} needs 6 columns, has {len(cells)} (escape a | in the text as \\|)")
+        if len(cells) != width:
+            problems.append(f"{where} needs {width} columns, has {len(cells)} (escape a | in the text as \\|)")
             continue
-        _, title, status, how, evidence, action = cells
-        if control not in titles:
+        title, (status, how, evidence, action) = cells[1], cells[-4:]
+        if control not in titles and not (width == 7 and control in ssp["titles"]):
             notes.append(f"{where} is not in the template: confirm the id and title on the live SSP site")
-        elif title != titles[control]:
+        elif title != titles.get(control, title):
             problems.append(f"{where} title should be '{titles[control]}'")
         if status not in counts:
             problems.append(f"{where} status '{status}' is not one of: {', '.join(STATUSES)}")
@@ -630,6 +757,11 @@ def main(argv=None):
     drw = sub.add_parser("draw")
     drw.add_argument("model")
     drw.add_argument("--output", help="default: the model's name with .drawio")
+    sub.add_parser("levels").add_argument("doc")
+    new = sub.add_parser("new")
+    new.add_argument("doc")
+    new.add_argument("--template", default=TEMPLATE)
+    new.add_argument("--profile", help=f"the SSP profile row (default: {DEFAULT_PROFILE})")
     chk = sub.add_parser("check")
     chk.add_argument("doc")
     chk.add_argument("--template", default=TEMPLATE)
@@ -645,6 +777,10 @@ def main(argv=None):
             return delta(args.root, args.model)
         if args.command == "draw":
             return draw(args.root, args.model, args.output)
+        if args.command == "new":
+            return new_document(args.root, args.doc, args.template, args.profile)
+        if args.command == "levels":
+            return fill_levels(args.doc)
         return check(args.root, args.doc, args.template)
     except (OSError, ValueError, ET.ParseError, zlib.error, binascii.Error) as err:
         print(f"error: {err}", file=sys.stderr)
