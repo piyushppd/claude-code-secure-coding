@@ -30,7 +30,10 @@ description, not an assessment: it does not show that a control works in the run
 
 ## 3. Architecture overview
 
-<!-- guide: One Mermaid flowchart with a subgraph for each trust boundary. Draw only components and flows a source shows. -->
+<!-- guide: One Mermaid flowchart with a subgraph for each trust boundary. Draw only components and flows a source shows.
+Name the draw.io file that `arch_doc.py draw` writes next to this document. -->
+Editable diagram: `<<name of the .drawio file>>` in this folder.
+
 <<mermaid diagram>>
 
 | Component | Purpose | Technology | Trust zone | Source |

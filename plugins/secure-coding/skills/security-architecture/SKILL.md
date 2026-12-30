@@ -75,11 +75,14 @@ python3 "${CLAUDE_SKILL_DIR}/../../architecture/arch_doc.py" baseline MODEL_FILE
 If there is no diagram or description, offer to record the current architecture as the baseline once the user has reviewed
 the document. Without a baseline, say so in the Delta section and carry on.
 
-**Baseline recorded.** Write a model of the architecture **as it is in code and configuration now** to
+**Always** write a model of the architecture **as it is in code and configuration now** to
 `docs/security-architecture.model.json` (next to the document, same name). Build it from the code, not from the baseline or
 the diagram: each item's `source` cites code or configuration, or `user:` with today's date. Leave out what you cannot find;
-it then shows as a difference. Reuse the baseline's id when it is the same thing under a new name, and its wording when a
-value has not changed. Then run:
+it then shows as a difference. Give every
+component a `zone`: the zones become the containers in the diagram. Reuse the baseline's id when it is the same thing under a new name, and its wording when a
+value has not changed.
+
+**Baseline recorded.** Compare the two:
 
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/../../architecture/arch_doc.py" delta docs/security-architecture.model.json
@@ -98,6 +101,19 @@ Give every difference one row in the Delta section:
 
 Put changes with Higher or Unknown impact in the gaps section too. When the team approves a new architecture, a person deletes
 the baseline file and runs this skill again; git keeps the old one.
+
+**Diagram.** Draw the model as a draw.io file, `docs/security-architecture.drawio`:
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/../../architecture/arch_doc.py" draw docs/security-architecture.model.json
+```
+
+It shows zones, components, services and data flows, and marks what was added, changed or not found since the baseline. Never
+write or edit a `.drawio` file by hand; correct the model and draw it again. If the script says that a person edited the
+file, keep theirs, write yours with `--output docs/security-architecture.new.drawio`, and tell the user.
+
+If the `diagram` command says that no box has a size, the team's own file opens empty in draw.io: tell the user. You can draw
+a readable version of the recorded baseline with `draw docs/architecture-baseline.json`.
 
 ## 5. Write the document
 
@@ -143,6 +159,6 @@ that they show what the row says; the script only proves that the lines exist.
 
 ## 7. Report back
 
-In a few lines: where the document is, the count of each status, the changes from the baseline and which of them raise the risk, the three to five most important gaps, the questions
+In a few lines: where the document and the draw.io diagram are, the count of each status, the changes from the baseline and which of them raise the risk, the three to five most important gaps, the questions
 only a person can answer, and any files you could not read. Say that it is a draft for a security reviewer. Remind the
 user that it describes the system's defences and weaknesses, so it should not go into a public repository.
