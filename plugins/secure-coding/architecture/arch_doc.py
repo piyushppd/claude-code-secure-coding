@@ -56,6 +56,7 @@ CHANGES = {"added": ("Added",), "changed": ("Changed",), "missing": ("Removed", 
 CONTROL_ID = re.compile(r"^[A-Z]{2,4}-\d+$")
 PROFILE_ROW = re.compile(r"^\|\s*SSP profile\s*\|(.*)\|\s*$", re.M)
 UNCONFIRMED = "To be confirmed"
+DEFAULT_PROFILE = "Medium-Risk Cloud (default, to be confirmed by the system owner)"
 HEADING = re.compile(r"^## +(.+?)\s*$")
 CITATION = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
 ITEM_KEY = re.compile(r"^(" + "|".join(ITEM_TYPES) + r"):[a-z0-9][a-z0-9._-]*$")
@@ -546,7 +547,7 @@ def load_profiles():
 
 
 def document_levels(text, ssp):
-    """Returns {control: level} for the SSP profiles named in the document's header, or None while it is unconfirmed.
+    """Returns {control: level} for the SSP profiles named in the document's header, or None if it names none yet.
 
     Where two profiles hold the same control, the stricter (lower) level counts.
     """
@@ -561,7 +562,7 @@ def document_levels(text, ssp):
         name = known.get(part.strip().lower())
         if name is None:
             raise ValueError(f"SSP profile '{part.strip()}' is not one of: {', '.join(ssp['profiles'])}. Until a person "
-                             f"confirms it, write '{UNCONFIRMED} by the system owner'")
+                             f"confirms one, write '{DEFAULT_PROFILE}'")
         for control, level in ssp["profiles"][name]["levels"].items():
             levels[control] = min(level, levels.get(control, level))
     return levels
@@ -583,18 +584,25 @@ def fill_levels(doc):
             continue
         cells[2] = UNCONFIRMED if levels is None else str(levels[cells[0]])
         lines[number - 1] = "| " + " | ".join(cells) + " |"
+    if dropped:  # a control table that lost all its rows
+        for i in reversed(range(len(lines))):
+            if lines[i].startswith("| Control | Title | Level |") and not "".join(lines[i + 2:i + 3]).startswith("|"):
+                del lines[i:i + 2]
     with open(doc, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(lines) + "\n")
     print("Levels: " + ("to be confirmed, because the SSP profile is not confirmed" if levels is None else
                         f"filled from the copy of the published profiles read on {ssp['read']}"))
     if dropped:
         print(f"Rows removed, not in this profile: {', '.join(dropped)}")
+    print("\nWhat each control asks for (our summary of the published statement; 'set' means set by the agency):")
+    for control in (cells[0] for _, cells in rows if cells[0] in ssp["summaries"] and cells[0] not in dropped):
+        print(f"- {control}: {ssp['summaries'][control]}")
     return 0
 
 
 def check_ssp(text, rows, ssp, levels):
     """Returns problems with SSP ids and levels: ids that no profile holds, and levels that do not match the profile."""
-    problems, section = [], ""
+    problems, section, own = [], "", {number for number, _ in rows}
     families = "|".join(sorted({control.split("-")[0] for control in ssp["titles"]}))
     for number, line in enumerate(text.splitlines(), 1):
         heading = HEADING.match(line)
@@ -606,12 +614,15 @@ def check_ssp(text, rows, ssp, levels):
                 why = "is in the SSP catalogue but in no published security profile" if control in ssp["not_in_a_profile"] \
                     else "is not a control in any published SSP profile"
                 problems.append(f"line {number}: {control} {why}: use a control that covers it, or 'No matching SSP control'")
+            elif levels is not None and control not in levels and number not in own:
+                problems.append(f"line {number}: {control} is not in the document's SSP profile: use a control that is, or "
+                                "'No matching SSP control'")
     for number, cells in rows:
         control = cells[0]
         if control not in ssp["titles"] or len(cells) != 7:
             continue
         if levels is not None and control not in levels:
-            problems.append(f"line {number}: {control} is not in the confirmed SSP profile: run 'levels' to remove the row")
+            problems.append(f"line {number}: {control} is not in the document's SSP profile: run 'levels' to remove the row")
         elif cells[2] != (UNCONFIRMED if levels is None else str(levels[control])):
             problems.append(f"line {number}: {control} level '{cells[2]}' does not match the SSP profile row: run 'levels'")
     return problems
@@ -655,8 +666,8 @@ def check(root, doc, template):
         if levels is not None:
             titles = {control: title for control, title in titles.items()
                       if control in levels or control not in ssp["titles"]}
-        else:
-            notes.append("the SSP profile is not confirmed, so no status can be read as compliant or non-compliant")
+        if UNCONFIRMED.lower() in PROFILE_ROW.search(text + "\n| SSP profile | |").group(1).lower():
+            notes.append("a person has not confirmed the SSP profile, so no status can be read as compliant or non-compliant")
     seen, counts = set(), dict.fromkeys(STATUSES, 0)
     for number, cells in rows:
         control, where = cells[0], f"line {number}: {cells[0]}"

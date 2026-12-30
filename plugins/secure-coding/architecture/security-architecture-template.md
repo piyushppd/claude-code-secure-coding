@@ -4,14 +4,15 @@
 Control rows: every control in a published GovTech System Security Plan (SSP) profile (IM8 Reform), except those listed in
 section 18. Never type a level: `arch_doc.py levels` fills the Level column from the SSP profile row below. Parameter
 values (days, account types, locations) are not in the published profiles: the agency sets them.
-SSP profile: To be confirmed by the system owner, or the exact name, for example Medium-Risk Cloud (`user:2026-01-31`). Join
-two with +, for example Medium-Risk Cloud + Generative AI. Leave the SSP source row as it is. -->
+SSP profile: keep the default until a person confirms it or chooses another, then write the exact name, for example Low-Risk
+Cloud (`user:2026-01-31`). Add a second one before the brackets with +, for example Medium-Risk Cloud + Generative AI
+(default, to be confirmed by the system owner). Leave the SSP source row as it is. -->
 
 | Item | Value |
 |---|---|
 | Status | Draft for human review |
 | Data classification | <<classification, or "To be confirmed by the system owner">> |
-| SSP profile | <<profile, or "To be confirmed by the system owner">> |
+| SSP profile | Medium-Risk Cloud (default, to be confirmed by the system owner) |
 | SSP source | [Published SSP profiles](https://info.standards.tech.gov.sg/ssp/), updated 19 Nov 2026 (Generative AI: 11 Nov 2026), read 30 Dec 2026. The site gives no version number |
 | Generated on | <<YYYY-MM-DD>> |
 | Source revision | <<git commit, plus "with uncommitted changes" if so>> |
@@ -19,8 +20,8 @@ two with +, for example Medium-Risk Cloud + Generative AI. Leave the SSP source 
 **How to read the control tables.** *Implemented*: seen in code or configuration. *Documented*: described in a document,
 diagram or by the user, not seen in code or configuration. *Partial*: only part is met. *Gap*: the sources show it is
 missing. *Unknown*: the sources do not say. *Not applicable*: does not apply, with the reason. *Level*: 0, 1 or 2 in the
-confirmed SSP profile, where 0 is mandatory. Until the profile is confirmed, a status cannot be read as compliant or
-non-compliant. This is a design description, not an assessment: it does not show that a control works in the running system.
+SSP profile above, where 0 is mandatory. Until the system owner confirms the profile, the levels are provisional and a status
+cannot be read as compliant or non-compliant. This is a design description, not an assessment: it does not show that a control works in the running system.
 
 ## 1. Summary
 
@@ -274,8 +275,8 @@ Pending; people fill it in. With no baseline, or no differences, say so and dele
 
 ## 14. Generative AI
 
-<!-- guide: If the system itself does not use generative AI, say so here and mark each row Not applicable. Using an AI
-coding tool to build the system does not count. -->
+<!-- guide: If the system itself does not use generative AI, say so here in one line. If it does, add + Generative AI
+to the SSP profile row. Using an AI coding tool to build the system does not count. -->
 <<models, where they run, what data they receive, what they can do>>
 
 | Control | Title | Level | Status | How it is met, or what is missing | Evidence | Next action |
@@ -330,7 +331,7 @@ have no row above:
 These are in the SSP control catalogue but in none of the published security profiles, so they are not assessed: AC-15
 Validation Testing of Automated Account Lifecycle Management; DP-7 Data Loss Prevention; LM-18 Whole of Government
 Application Analytics (WOGAA); LM-20 User and Entity Behaviour Analytics. The Digital Service Standards are a separate
-assessment. When the SSP profile is confirmed, controls outside it have no row.
+assessment. Controls outside the SSP profile named at the top have no row.
 
 ## 19. Review and approval
 

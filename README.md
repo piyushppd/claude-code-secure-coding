@@ -168,8 +168,9 @@ profile in ten sections, key threats, gaps and sources. Needs Python 3.9 or late
   longer replaces it.
 - **Controls and levels from the published profiles.** Rows cover the eight security
   [SSP profiles](https://info.standards.tech.gov.sg/ssp/) (IM8 Reform), as updated on 19 Nov 2026 (Generative AI: 11 Nov) and
-  read on 30 Dec 2026. Once a person confirms the profile, a script fills the Level column and removes controls outside that
-  profile; until then every level is *To be confirmed*. The check rejects a control id that no profile holds. Programme
+  read on 30 Dec 2026. The default is Medium-Risk Cloud: name another when you run the command. A script fills the Level
+  column and removes controls outside the profile. The document marks the profile as a default until a person confirms it.
+  The check rejects a control id that no profile holds. Programme
   management and human resource controls are listed by name but not assessed.
 - **Not a compliance statement.** Parameter values such as days and account types are set by your agency. Check the live site
   before you submit anything. The document supports a System Security Plan; it does not replace one.

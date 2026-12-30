@@ -267,6 +267,7 @@ class ArchDocTests(unittest.TestCase):
         rows = {cells[0]: cells[1] for _, cells in arch_doc.parse_doc(TEMPLATE)[1]}
         outside = {c for c in ssp["titles"] if c.startswith(("PM-", "HR-"))}
         self.assertEqual(rows, {c: t for c, t in ssp["titles"].items() if c not in outside})
+        self.assertEqual(set(ssp["summaries"]), set(rows))
         listed = " ".join(TEMPLATE.split("## 18.")[1].split())
         for control in outside:
             self.assertIn(f"{control} {ssp['titles'][control]}", listed)
@@ -282,10 +283,11 @@ class ArchDocTests(unittest.TestCase):
         code, out = self.run_tool("check", doc)
         self.assertEqual(code, 1)
         self.assertIn("level 'To be confirmed' does not match", out)
-        self.assertIn("DC-1 is not in the confirmed SSP profile", out)
+        self.assertIn("DC-1 is not in the document's SSP profile", out)
         code, out = self.run_tool("levels", doc)
         self.assertEqual(code, 0, out)
-        self.assertIn("DC-1", out)
+        self.assertIn("removed, not in this profile: DP-5", out)
+        self.assertIn("- AS-7: Perform access control checks on every authenticated request.", out)
         text = Path(doc).read_text()
         self.assertIn("| AS-7 | Access Control Check Enforcement | 0 |", text)
         self.assertIn("| AS-13 | Exposure of Internal System Details | 2 |", text)
@@ -293,7 +295,11 @@ class ArchDocTests(unittest.TestCase):
         self.assertNotIn("| DC-1 |", text)
         code, out = self.run_tool("check", doc)
         self.assertEqual(code, 0, out)
-        self.assertNotIn("is not confirmed", out)
+        self.assertNotIn("has not confirmed", out)
+        gap = "| 2 | New supplier | Data | Assess it | System owner | SA-1 |\n\n## 17."
+        code, out = self.run_tool("check", self.write(DOC, text.replace("\n## 17.", gap)))
+        self.assertIn("SA-1 is not in the document's SSP profile", out)
+        self.write(DOC, text)
         self.run_tool("levels", doc)
         self.assertEqual(Path(doc).read_text(), text)
 
@@ -301,6 +307,18 @@ class ArchDocTests(unittest.TestCase):
         code, out = self.check()
         self.assertEqual(code, 0, out)
         self.assertIn("no status can be read as compliant", out)
+        doc = self.document(profile=arch_doc.DEFAULT_PROFILE)
+        code, out = self.run_tool("levels", doc)
+        self.assertEqual(code, 0, out)
+        text = Path(doc).read_text()
+        self.assertIn("| AS-7 | Access Control Check Enforcement | 0 |", text)
+        self.assertNotIn("| GA-9 |", text)
+        self.assertEqual(text.count("| Control | Title | Level |"), 8)  # none left empty in sections 13 and 14
+        self.assertIn("## 14. Generative AI", text)
+        code, out = self.run_tool("check", doc)
+        self.assertEqual(code, 0, out)
+        self.assertIn("no status can be read as compliant", out)
+        self.assertIn(f"| SSP profile | {arch_doc.DEFAULT_PROFILE} |", TEMPLATE)
         code, out = self.check(profile="Medium Risk")
         self.assertEqual(code, 1)
         self.assertIn("SSP profile 'Medium Risk' is not one of", out)

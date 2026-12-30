@@ -46,9 +46,9 @@ masking).
 
 If any of these is missing from the sources, ask the user in **one** message: data classification, SSP profile, hosting
 (cloud, on-premises, SaaS), whether it is internet-facing, and any missing diagram or observability spec. For the
-SSP profile offer the published names: Low-Risk Cloud, Low-Risk On-Premises, Low-Risk SaaS, Medium-Risk Cloud, Medium-Risk
-SaaS, High-Risk Cloud CII, Sandbox, with Generative AI added if the system uses it. If the user does not know, write "To be
-confirmed by the system owner" and carry on.
+SSP profile say that Medium-Risk Cloud is the default and offer the other published names: Low-Risk Cloud, Low-Risk On-Premises,
+Low-Risk SaaS, Medium-Risk SaaS, High-Risk Cloud CII and Sandbox. If the user does not know, keep the default profile, write
+"To be confirmed by the system owner" for anything else, and carry on.
 
 ## 4. Compare with the baseline
 
@@ -151,11 +151,13 @@ published statement requires, of whom, and of what:
    repeating the gap.
 4. **Say when a link is your reading.** If the control does not name the finding, start with "Our mapping:" and say what the
    statement covers. If no control fits, write "No matching SSP control" in Related controls and explain it under Gaps. Never
-   use the nearest title instead.
+   use the nearest title, or a control that is not in the document's SSP profile.
 5. **For controls about sensitive data,** name the data that is, or could be, affected.
 
-Controls that are often read too widely (wording read 30 Dec 2026; for other controls use the
-[live catalogue](https://info.standards.tech.gov.sg/control-catalog/) if you are unsure):
+The `levels` command below prints a summary of each control's statement: rate against that. Where it is not precise enough,
+say so and point the reviewer to the [live catalogue](https://info.standards.tech.gov.sg/control-catalog/).
+
+Controls that are often read too widely (wording read 30 Dec 2026):
 
 | Control | The statement covers | It does not cover |
 |---|---|---|
@@ -174,9 +176,13 @@ today's date. Paths are relative to the repository root. Put `-` in a cell with 
 **Never write** secret values, connection strings with credentials, or personal data. Name the variable or secret store
 instead. Leave out account numbers and internal IP addresses unless the user asks for them.
 
-**Levels.** Copy the profile name the user confirmed into the SSP profile row, exactly as the template's guide says; never pick
-a profile or a classification yourself. Then let the script fill the Level column. It also removes the rows of controls that
-are not in the confirmed profile:
+**SSP profile and levels.** The default is Medium-Risk Cloud, and the document says that it is a default until a person
+confirms it. If the user chose or confirmed a profile, write its exact name with the `user:` citation, as the template's guide
+says. Add Generative AI if the system uses it. If the sources contradict the default (for example the system is SaaS or
+on-premises), keep it, and make the profile the first open question. Never choose a data classification yourself.
+
+Do this **before** you fill the control rows: copy the template, set the profile row, and let the script fill the Level column
+and remove the controls that are not in the profile. Run it again if the profile changes; copy missing rows from the template.
 
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/../../architecture/arch_doc.py" levels docs/security-architecture.md
