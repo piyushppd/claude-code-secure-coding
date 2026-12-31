@@ -96,7 +96,7 @@ triage() {
       | any(.suppressions[]?; .properties.source == "ai-triage") as $fp | select('"$1"')
       | [ (.locations[0].physicalLocation | (.artifactLocation.uri | ltrimstr($r) | ltrimstr("./")), (.region.startLine // 0 | tostring)), .ruleId,
           ((if $fp then "" else ($t.verdict | sub("_"; " ")) + ": " end) + $t.rationale
-            + (if ($t.needs | length) > 0 then " Check: " + ($t.needs | join("; ")) else "" end) | gsub("[[:cntrl:]]+"; " ") | .[0:400]) ]
+            + (if ($t.needs | length) > 0 then " Check: " + ($t.needs | join("; ")) else "" end) | gsub("[[:cntrl:]]+"; " ") | if length > 400 then (.[0:400] | sub(" [^ ]*$"; "")) + " ..." else . end) ]
       | join("\t")' "$out" 2>/dev/null
   }
   FP="$(verdicts '$fp')"; REAL="$(verdicts '$fp | not')"
@@ -126,7 +126,9 @@ elif [ "$ROUND" -ge "$MAX" ]; then WHY="$MAX fix rounds were used"
 elif ! printf '%s %s\n' "$((ROUND + 1))" "$SUM" > "$ROUNDS" 2>/dev/null; then WHY="the round could not be recorded in .security-audit"
 fi
 if [ -n "$WHY" ]; then
-  LEFT="$(printf '%s\n' "$OPEN" | awk -F' [|] ' '/^\| (Critical|High|Medium|Low|Unrated) /{n++; if (n <= 5) printf "%s%s:%s (%s)", (n > 1 ? "; " : ""), $3, $4, $2} END{if (n > 5) printf "; and %d more", n - 5}')"
+  LEFT="$(printf '%s\n' "$OPEN" | awk -F' [|] ' '/^\| (Critical|High|Medium|Low|Unrated) /{n++; what = $2
+    if ($2 == "semgrep") {split($5, p, ": "); k = split(p[1], r, "."); what = r[k]}
+    if (n <= 5) printf "%s%s:%s (%s)", (n > 1 ? "; " : ""), $3, $4, what} END{if (n > 5) printf "; and %d more", n - 5}')"
   finish "Security scan still failing, and Claude stopped because $WHY. $SUMMARY.${LEFT:+ Left for you: $LEFT.} Claude's commits stay blocked until the scan passes. For a false positive, tell Claude that you agree to suppress it.${FP:+ Likely false positives, according to AI triage: $(fp_text)}"
 fi
 

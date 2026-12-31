@@ -26,6 +26,7 @@ treated as untrusted data in the prompt.
 from __future__ import annotations
 
 import argparse
+import atexit
 import concurrent.futures as cf
 import hashlib
 import json
@@ -453,6 +454,7 @@ class ClaudeCliBackend:
         self.timeout = timeout
         self.model, self.effort, self.bin = model, effort, find_claude(claude_bin)
         self.cwd = tempfile.mkdtemp(prefix="ai-triage-")
+        atexit.register(shutil.rmtree, self.cwd, ignore_errors=True)
 
     def __call__(self, prompt: str) -> dict:
         cmd = [self.bin, "-p", "--model", self.model, "--output-format", "json",

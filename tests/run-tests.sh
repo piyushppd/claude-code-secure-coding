@@ -372,6 +372,8 @@ ok "triage: unchanged code is not triaged again" "0 1" "$(stop false) $(wc -l < 
 echo PLANTED_SECRET > leak.txt; ok "triage: other findings still go back" 2 "$(stop false)"; has "triage: false positive is kept apart" 'Do not change the code for these' "$T/out"
 ok "triage: unchanged findings end the loop" 0 "$(stop true)"; has "triage: left for you is the secret only" 'Left for you: leak.txt:1 \(gitleaks\)\. .*Likely false positives' "$T/out"
 rm leak.txt; echo 'q=4' >> q.py; rm -f "$TRIAGE_DIR/calls"; ok "triage: off sends everything back" 2 "$(SECURE_CODING_TRIAGE=off stop false)"; ok "triage: off makes no call" no "$([ -e "$TRIAGE_DIR/calls" ] && echo yes || echo no)"
+SECURE_CODING_TRIAGE=off stop true >/dev/null; has "triage: what is left names the rule" 'Left for you: q.py:3 \(subprocess-shell-true\)' "$T/out"
+echo 'q=5' >> q.py; verdict false_positive "$(printf 'word %.0s' {1..100})"; stop false >/dev/null; has "triage: a long reason is cut at a word" 'word word \.\.\.' "$T/out"
 rm -f "$SG_DIR/out.json" "$TRIAGE_DIR/answer.json"
 
 echo "# session start"
