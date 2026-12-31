@@ -102,7 +102,7 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/hook-stop.sh\"",
             "shell": "bash",
-            "timeout": 300
+            "timeout": 600
           }
         ]
       }

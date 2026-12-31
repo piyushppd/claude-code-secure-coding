@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "plugins", "secure-coding", "triage"))
@@ -208,6 +209,27 @@ class TriageTests(unittest.TestCase):
         v = ai_triage.triage(sarif_for("a.java", 1), self.d, boom, "m", workers=1, progress=False)
         self.assertEqual(v[(0, 0)]["verdict"], "uncertain")
         self.assertFalse(ai_triage.dismisses(v[(0, 0)], "low"))
+
+    def test_only_the_chosen_tool_is_sent_and_other_tools_still_mask(self):
+        secret = "s3cr3t" + "value99"
+        with open(os.path.join(self.d, "a.py"), "w", encoding="utf-8") as fh:
+            fh.write(f"k = '{secret}'\nrun(x)\nlog(x)\n")
+        log = sarif_for("a.py", 1, sensitive=True, cols=(6, 6 + len(secret)))
+        sg = sarif_for("a.py", 2)["runs"][0]
+        sg["tool"]["driver"]["name"] = "Semgrep"
+        note = json.loads(json.dumps(sg["results"][0]))
+        note.update(level="note")
+        note["locations"][0]["physicalLocation"]["region"]["startLine"] = 3
+        sg["results"].append(note)
+        log["runs"].append(sg)
+        src, out = os.path.join(self.d, "in.sarif"), os.path.join(self.d, "out.sarif")
+        with open(src, "w", encoding="utf-8") as fh:
+            json.dump(log, fh)
+        fake = FakeBackend({"verdict": "true_positive", "confidence": "high", "rationale": "r", "needs": []})
+        with mock.patch.object(ai_triage, "make_backend", return_value=fake):
+            self.assertEqual(ai_triage.main([src, "--src-root", self.d, "-o", out, "--tool", "Semgrep", "--skip-notes", "--max-findings", "1"]), 0)
+        self.assertEqual(len(fake.prompts), 1)
+        self.assertNotIn(secret, fake.prompts[0])
 
     def test_cache_skips_second_call(self):
         write(os.path.join(self.d, "a.java"), "x\n")

@@ -13,7 +13,7 @@ anything is committed.
 | Component | What it does |
 |---|---|
 | **Secure coding standards** | Loaded into every session: OWASP Top 10 / CWE Top 25 practices, input validation, injection prevention, auth and session rules, crypto defaults, secrets handling, logging, AI/LLM and Terraform patterns, and a fix-or-document policy for findings. |
-| **Scan, fix, rescan loop** (Stop hook) | When Claude finishes, scans what it changed: code in every language (Semgrep), secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit, and Trivy for Go, Rust, .NET, Ruby, PHP, Dart, Swift and Elixir lockfiles), SAST on changed files (Bandit + Ruff, ESLint security rules), and IaC misconfiguration if a Terraform, Dockerfile, Kubernetes/Helm or CloudFormation file changed (Trivy). Findings send Claude back to fix them, and the scan runs again, for up to three rounds ([details](#semgrep-in-claudes-coding-loop)). |
+| **Scan, fix, rescan loop** (Stop hook) | When Claude finishes, scans what it changed: code in every language (Semgrep), secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit, and Trivy for Go, Rust, .NET, Ruby, PHP, Dart, Swift and Elixir lockfiles), SAST on changed files (Bandit + Ruff, ESLint security rules), and IaC misconfiguration if a Terraform, Dockerfile, Kubernetes/Helm or CloudFormation file changed (Trivy). Semgrep findings are triaged by a separate Claude call: Claude fixes the real ones, likely false positives go to you. The scan runs again, for up to three rounds ([details](#semgrep-in-claudes-coding-loop)). |
 | **Commit gate** (PreToolUse hook) | Before any `git commit` by Claude, runs the full gate, including Semgrep, OWASP Dependency-Check and SpotBugs + FindSecBugs for Java. Findings, or a required tool that is missing, **block the commit**. |
 | **Command guard** | Covers the Bash, Monitor and PowerShell tools. Blocks `curl \| sh`, `irm \| iex`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. |
 | **File guard** (PreToolUse hook) | Claude cannot read `.env` files, private keys, Terraform state or cloud, SSH and registry credentials, and cannot edit the exceptions register, gitleaks config, the recorded architecture baseline, the agent audit log, Claude Code settings or installed plugins. It also blocks turning the plugin off from the shell. A plugin cannot ship deny rules, so this hook enforces them wherever the plugin is installed. |
@@ -292,8 +292,11 @@ developer's computer, before anyone else sees it:
 
 1. **Claude writes code** and finishes its turn.
 2. **The scan runs by itself** on the files with uncommitted changes, together with the other scanners.
-3. **Findings go back to Claude**, which fixes them. Then the scan runs again.
-4. **The loop ends** when the scan passes, when an attempt changes nothing in the findings (often a false positive), or after
+3. **A separate Claude call triages the Semgrep findings**, so that Claude does not judge its own code in the same conversation. It has no tools and
+   does not see the conversation.
+4. **Real and uncertain findings go back to Claude**, which fixes them. Then the scan runs again. Claude is told to leave likely false
+   positives alone, and you see them with the reason.
+5. **The loop ends** when the scan passes, when only likely false positives are left, when an attempt changes nothing in the findings (often a false positive), or after
    three rounds. You then see what is left, and Claude's commits stay blocked until it is resolved.
 
 The commit gate runs the same scan, because Claude can commit before its turn ends. `/secure-coding:security-audit` scans the whole repository.
@@ -305,12 +308,19 @@ The commit gate runs the same scan, because Claude can commit before its turn en
   |---|---|---|
   | `SECURE_CODING_SEMGREP` | `on` | `off` turns Semgrep off everywhere in the plugin. The report says `Semgrep: OFF`, and `SAST: NOT RUN` when nothing else scanned the code (`SEMGREP ONLY` means that no language-specific scanner ran). |
   | `SECURE_CODING_FIX_ROUNDS` | `3` | Fix rounds per task, for all scanners. `0` only warns. Claude Code has its own limit on repeated rounds too. |
+  | `SECURE_CODING_TRIAGE` | `on` | `off` stops the automatic triage: every finding goes back to Claude. |
   | `SEMGREP_RULES` | `p/owasp-top-ten,p/default` | Comma-separated registry ids, rule files or folders. The GitHub Actions and pre-commit templates have the same default; if you change one, change all three. |
 
 - **False positives are your decision.** About 30% of Semgrep's findings were false positives in [our Java
   benchmark](evals/semgrep-owasp-benchmark/README.md). Claude is told to explain a doubtful finding and not to silence it. If you agree, it adds
   `# nosemgrep: <rule-id>` with a `[SECURITY-TRADEOFF]` note. This is an instruction and not a block, so the plugin shows you every
   new `nosemgrep`, `nosec`, `noqa` or similar comment. Claude cannot edit `.semgrepignore`.
+- **The triage cannot approve anything.** It decides only who gets a finding, Claude or you. The scan result and the commit gate never read it,
+  so a comment in the code that misleads the triage still leaves Claude's commit blocked until you decide.
+- **What the triage costs and sends.** One Claude call for each Semgrep finding, on your Claude Code sign-in, only when a scan finds something.
+  It makes that turn longer. It sends the rule and the flagged file (up to 300 lines, otherwise the part around the finding) with detected secrets
+  masked. More than 12 findings are not triaged and all go back to Claude; so do findings of other scanners. It needs Python 3.9 or later
+  and the `claude` command; if it cannot run, all findings go back to Claude. Details are in `.security-audit/ai-triage.md`.
 - **What it does not find.** The free edition follows data within one function, not across functions or files. It has no rules for some
   languages in a ruleset; the report then warns `not run` for those files. Keep the pipeline scan and code review.
 - **Results:** ERROR and WARNING results fail; INFO results are listed only. If Semgrep is missing or cannot get its rules, the result is
@@ -353,7 +363,9 @@ adds code-quality and pattern-based security rules on top of Bandit, ESLint and 
 detection. It also analyses only the main branch, so each run replaces the last result for the project; there is no
 branch or pull request analysis.
 
-## Optional: AI triage of findings
+## AI triage of findings in the full audit (optional)
+
+In the coding loop, triage runs by itself ([above](#semgrep-in-claudes-coding-loop)). In the full audit, you ask for it.
 
 The plugin already sends scanner findings back to Claude to fix (Stop hook) and blocks commits until they are fixed or
 documented (commit gate). Triage adds the missing decision in that loop: **which findings deserve a fix.** Without it,
@@ -529,6 +541,8 @@ tests/                                 offline tests (CI on macOS, Windows and L
   planted flaws in Python, JavaScript, PHP, Ruby, C#, Go and Java. `p/owasp-top-ten` alone missed the injection flaws in Go and Java,
   so `p/default` was added. On a Mac (Apple silicon, 30 Dec 2026) a live Claude wrote
   unsafe Go code when asked to, got two findings back, and fixed them in one round; each scan took 3 to 5 seconds. Not yet used in daily work.
+- **Triage in the coding loop** (v1.11.0, Linux, 31 Dec 2026): automated tests with scripted verdicts, and the real CLI with a scripted model.
+  Not yet run with a live model in the loop; the [eval](evals/semgrep-owasp-benchmark/README.md) measured the same prompt and default model.
 - **Agent audit log** (v1.9.0): checked by the automated tests only. Not yet used in daily work on a Mac or Windows PC.
 
 ## Roadmap
