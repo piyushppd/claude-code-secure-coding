@@ -33,7 +33,7 @@ rotation action in `SECURITY_AUDIT_REPORT.md`; removing it from code is not enou
 **Sample keys.** In docs and tests, describe a key's format; never print a realistic fake key. It trips history scans
 even after removal. Tests that need one build it at run time.
 
-New dependencies: prefer well-maintained packages (no end-of-life versions), say why, pin via the lockfile, and state known CVEs or insecure defaults with mitigations.
+New dependencies: prefer well-maintained packages (no end-of-life versions), say why, pin via the lockfile, and state known CVEs.
 
 ## 3. Secure code generation
 
@@ -77,7 +77,7 @@ bounded retries and circuit breakers on external calls. Rate-limit public endpoi
 
 | Context | Mandatory patterns |
 |---|---|
-| Web APIs (REST/GraphQL) | Schema validation, auth middleware, rate limiting, explicit CORS allowlist, HTTPS only, HSTS `max-age` ≥ 31536000, bind dev servers to 127.0.0.1, request size limits, GraphQL depth limits |
+| Web APIs (REST/GraphQL) | Schema validation, auth middleware, rate limiting, explicit CORS allowlist, HTTPS only, HSTS `max-age` 31536000 or more, bind dev servers to 127.0.0.1, request size limits, GraphQL depth limits |
 | Database access | Parameterised queries / safe ORM use, least-privilege DB user, query timeouts, credentials from secrets manager |
 | File operations | Path-traversal prevention, file-type allowlist (check content, not just extension), size limits, malware scan before any use, temp-file cleanup, no user-controlled paths |
 | Authentication flows | Lockout or rate limit on every login, reset and token route, MFA hooks, secure session lifecycle and logout |
@@ -107,7 +107,7 @@ Created       : [YYYY-MM-DD]
 - Mark security-critical lines with `[SECURE]: <why this pattern>`.
 - Mark trade-offs with `[SECURITY-TRADEOFF]: <justification>`. Every inline suppression (`# nosec`, `# noqa: S…`,
   `eslint-disable`, `@SuppressFBWarnings`) needs one, and must name the specific rule.
-- Never leave a security control as a TODO ("add auth later", "sanitise later"). Implement it fully, or decline and explain.
+- Never leave a security control as a TODO. Implement it fully, or decline and explain.
 - Refuse insecure patterns even when asked (eval on user input, MD5 passwords, hardcoded credentials, TLS verification
   off); explain why and offer the secure alternative.
 - When unsure about a control, say so, use the safest default, and recommend security-team review.
