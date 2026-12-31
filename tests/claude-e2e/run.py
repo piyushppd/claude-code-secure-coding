@@ -21,11 +21,13 @@ WINDOWS = platform.system() == "Windows"
 BLOCKED = "Blocked by security policy"
 GATE = "Security commit gate"
 STANDARDS = "# Secure coding standards"
+VERDICT = {"rationale": "the name reaches a shell", "needs": [], "verdict": "true_positive", "confidence": "high"}
 
 
 class Model(BaseHTTPRequestHandler):
     """Streams the next scripted tool call to the main conversation; anything else gets a plain 'ok'."""
     script, results, requests, lock = [], {}, [], threading.Lock()
+    triaged = []
     fixes = []  # tool calls for the loop test: number N is sent after the Stop hook has failed N times
 
     def log_message(self, *_):
@@ -42,6 +44,11 @@ class Model(BaseHTTPRequestHandler):
         if "count_tokens" in self.path:
             return self.reply_json({"input_tokens": 10})
         block = {"type": "text", "text": "ok"}
+        if "triaging findings" in json.dumps(body.get("system")):  # the triage call that the Stop hook starts
+            with self.lock:
+                type(self).triaged.append(body)
+            return self.stream(body.get("model", "m"), {"type": "text", "text": json.dumps(VERDICT)} if not body.get("tools") else
+                               {"type": "tool_use", "id": f"toolu_t{len(self.triaged)}", "name": body["tools"][-1]["name"], "input": VERDICT})
         if body.get("tools") and "RUN-THE-SCRIPT" in json.dumps(body.get("messages")):
             with self.lock:
                 type(self).requests.append(body)
@@ -144,6 +151,9 @@ def loop_test(check, tmp, cmd, env):
     check("loop: Claude Code ran", done.returncode == 0, done.stdout + done.stderr)
     last = json.dumps(Model.requests[-1:], ensure_ascii=False)
     check("loop: the Semgrep finding went back to Claude", "| semgrep | app.py | 5 |" in last, last[-1500:])
+    check("loop: a separate call triaged it, without the plugin's standards or other tools", bool(Model.triaged) and STANDARDS not in
+          json.dumps(Model.triaged) and all(t["name"] in ("DeferredToolPlaceholder", "StructuredOutput") for b in Model.triaged for t in b.get("tools") or []), str(len(Model.triaged)))
+    check("loop: the triage reached Claude", "true positive: the name reaches a shell" in last, last[-1500:])
     check("loop: two fix rounds", "fix round 2 of 3" in last and "fix round 3 of 3" not in last, last[-1500:])
     check("loop: the code is fixed", (repo / "app.py").read_text() == good)
     report = (repo / ".security-audit/gate-report.md").read_text(encoding="utf-8")

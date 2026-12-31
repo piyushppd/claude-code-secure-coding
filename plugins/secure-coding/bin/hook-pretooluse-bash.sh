@@ -116,7 +116,7 @@ if [[ "$C" =~ $RE_COMMIT ]]; then
   RC=$?
   GUARD=commit-gate
   if [ $RC -ne 0 ]; then
-    deny "Security commit gate: $SUMMARY. Read .security-audit/gate-report.md, fix or document each finding (SECURITY_AUDIT_REPORT.md), then retry the commit."
+    deny "Security commit gate: $SUMMARY. Read .security-audit/gate-report.md, fix each finding at its cause, then retry the commit. If one looks like a false positive, do not suppress it: record it in SECURITY_AUDIT_REPORT.md and ask the developer, who decides."
   fi
   audit_event commit-allowed commit-gate "$SUMMARY"
   NOSEM="$(sed -n 's/^- \*\*\(New scanner suppressions.*\)$/\1/p' "$ROOT/.security-audit/gate-report.md" 2>/dev/null | tr -d '*')"

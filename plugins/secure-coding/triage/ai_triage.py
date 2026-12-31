@@ -26,6 +26,7 @@ treated as untrusted data in the prompt.
 from __future__ import annotations
 
 import argparse
+import atexit
 import concurrent.futures as cf
 import hashlib
 import json
@@ -449,9 +450,11 @@ def find_claude(name: str) -> str:
 class ClaudeCliBackend:
     """`claude -p` with the user's Claude Code sign-in: no tools, no hooks, no MCP, empty working directory."""
 
-    def __init__(self, model: str, effort: str, claude_bin: str = "claude"):
+    def __init__(self, model: str, effort: str, claude_bin: str = "claude", timeout: int = 600):
+        self.timeout = timeout
         self.model, self.effort, self.bin = model, effort, find_claude(claude_bin)
         self.cwd = tempfile.mkdtemp(prefix="ai-triage-")
+        atexit.register(shutil.rmtree, self.cwd, ignore_errors=True)
 
     def __call__(self, prompt: str) -> dict:
         cmd = [self.bin, "-p", "--model", self.model, "--output-format", "json",
@@ -459,7 +462,7 @@ class ClaudeCliBackend:
                "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
                "--effort", self.effort, "--settings", json.dumps({"disableAllHooks": True})]
         p = subprocess.run(cmd, input=prompt, capture_output=True, encoding="utf-8", errors="replace",
-                           cwd=self.cwd, timeout=600, check=False)
+                           cwd=self.cwd, timeout=self.timeout, check=False)
         if p.returncode != 0:
             raise RuntimeError(f"claude -p failed (rc={p.returncode}): {p.stderr.strip()[:300]}")
         env = json.loads(p.stdout)
@@ -593,11 +596,11 @@ def summary_md(log: dict, verdicts: dict, min_conf: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def make_backend(name: str, model: str, effort: str):
+def make_backend(name: str, model: str, effort: str, timeout: int = 600):
     if name == "api":
         return ApiBackend(model, effort)
     if name == "claude-cli":
-        return ClaudeCliBackend(model, effort)
+        return ClaudeCliBackend(model, effort, timeout=timeout)
     raise ValueError(f"unknown backend {name}")
 
 
@@ -619,15 +622,21 @@ def main(argv=None) -> int:
     ap.add_argument("--with-helpers", action="store_true",
                     help="also send git-tracked source files that the flagged file uses, so fewer verdicts are uncertain")
     ap.add_argument("--max-findings", type=int, default=200, help="refuse larger inputs unless raised (cost guard)")
+    ap.add_argument("--tool", help="triage only this scanner's findings; the others are still used to mask secrets")
+    ap.add_argument("--skip-notes", action="store_true", help="leave out findings of level note (they never fail the gate)")
+    ap.add_argument("--call-timeout", type=int, default=600, help="seconds for one claude-cli call")
     a = ap.parse_args(argv)
 
     with open(a.sarif, encoding="utf-8") as fh:
         log = json.load(fh)
-    n = sum(1 for _ in iter_findings(log))
+    only = {(f.run, f.index) for f in iter_findings(log)
+            if (not a.tool or f.tool == a.tool)
+            and not (a.skip_notes and log["runs"][f.run]["results"][f.index].get("level") == "note")}
+    n = len(only)
     if n > a.max_findings:
         print(f"{n} findings exceeds --max-findings {a.max_findings}; raise it to triage them all.", file=sys.stderr)
         return 2
-    verdicts = triage(log, a.src_root, make_backend(a.backend, a.model, a.effort), a.model, a.workers, a.cache,
+    verdicts = triage(log, a.src_root, make_backend(a.backend, a.model, a.effort, a.call_timeout), a.model, a.workers, a.cache, only=only,
                       with_helpers=a.with_helpers)
     annotate(log, verdicts, a.model, a.dismiss_min_confidence)
     with open(a.output, "w", encoding="utf-8") as fh:

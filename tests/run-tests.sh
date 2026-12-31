@@ -40,6 +40,26 @@ for ((i=0;i<${#args[@]};i++)); do [ "${args[$i]}" = --output ] && out="${args[$(
 if [ -f "$SG_DIR/out.json" ]; then cp "$SG_DIR/out.json" "$out"; else echo "{\"results\":[],\"errors\":[]}" > "$out"; fi
 exit "$(cat "$SG_DIR/rc" 2>/dev/null || echo 0)"'
 
+# claude stub, for the triage in the Stop hook: answers with $TRIAGE_DIR/answer.json and counts calls. Never the real one.
+export TRIAGE_DIR="$T/triage"; mkdir -p "$TRIAGE_DIR"
+stub claude 'cat > "$TRIAGE_DIR/prompt"; echo x >> "$TRIAGE_DIR/calls"; [ -f "$TRIAGE_DIR/answer.json" ] || exit 1
+jq -c "{is_error:false,structured_output:.}" "$TRIAGE_DIR/answer.json"'
+case "${STUB_VIA_BASH:-$OSTYPE}" in msys*|cygwin*|yes)   # Python on Windows cannot start a script stub by itself: it goes through bash
+  mkdir -p "$T/py"; cat > "$T/py/sitecustomize.py" <<'PY'
+import os, subprocess
+_run = subprocess.run
+def run(cmd, *a, **k):
+    if os.path.basename(cmd[0]).lower() == "claude":
+        cmd = [os.environ["STUB_BASH"], os.environ["STUB_CLAUDE"], *cmd[1:]]
+    return _run(cmd, *a, **k)
+subprocess.run = run
+PY
+  winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+  STUB_BASH="$(winpath "$BASH_UNDER_TEST")"; STUB_CLAUDE="$(winpath "$STUB/claude")"; PYTHONPATH="$(winpath "$T/py")"
+  export STUB_BASH STUB_CLAUDE PYTHONPATH ;;
+esac
+verdict() { rm -f "$TRIAGE_DIR/calls"; jq -n --arg v "$1" --arg r "$2" --argjson n "${3:-[]}" '{verdict:$v,confidence:"high",rationale:$r,needs:$n}' > "$TRIAGE_DIR/answer.json"; }
+
 new_repo() { # new_repo NAME -> sets R, with one commit
   R="$T/$1"; mkdir -p "$R"; cd "$R" || exit 1
   git init -q .; git config user.email t@example.com; git config user.name t
@@ -350,6 +370,25 @@ rm "$SG_DIR/out.json"; echo 'q=2' > "$OTHER/q.py"; ok "loop: fixed code passes" 
 echo 'q=3 # nosemgrep: a' > "$OTHER/q.py"; ok "loop: suppression passes" 0 "$(stop false)"; echo 'q=4 # nosec B1' > "$OTHER/q.py"; stop false >/dev/null; has "loop: Bandit suppressions are shown too" 'systemMessage.*suppressions.*q.py:1' "$T/out"
 echo 'q=3 # nosemgrep: a' > "$OTHER/q.py"; stop false >/dev/null; has "loop: and the developer is told" 'systemMessage.*suppressions.*q.py:1' "$T/out"
 ok "commit gate tells the developer too" 1 "$(jq -n --arg d "$OTHER" '{cwd:$d,tool_name:"Bash",tool_input:{command:"git commit -m x"}}' | "$BASH_UNDER_TEST" "$BIN/hook-pretooluse-bash.sh" | jq -r .systemMessage | grep -c q.py:1)"
+
+echo "# triage in the loop"
+# stubs above replace uv; the hook needs a real Python, as on a developer's computer
+new_repo tri; OTHER="$R"; printf 'a=1\nb=2\nq=1\n' > q.py; echo "${SG_BAD/app.py/q.py}" > "$SG_DIR/out.json"
+ok "triage: failure falls back to fixing" 2 "$(stop false)"; has "triage: and says so" 'uncertain: triage error' "$T/out"
+verdict true_positive "input reaches the shell"; ok "triage: real finding goes back to Claude" 2 "$(stop false)"
+has "triage: with the reason" 'q.py:3 .*true positive: input reaches the shell' "$T/out"
+echo 'q=2' >> q.py; verdict uncertain "cannot see run()" '["run(): is it a constant?"]'; ok "triage: uncertain goes back to Claude" 2 "$(stop false)"; has "triage: with what to check" 'Check: run\(\): is it a constant' "$T/out"
+echo 'q=3' >> q.py; verdict false_positive "the value is a constant"; ok "triage: only false positives: Claude is not sent back" 0 "$(stop false)"
+has "triage: the developer is asked, with the reason" 'systemMessage.*only likely false positives.*q.py:3 \(subprocess-shell-true\): the value is a constant' "$T/out"
+has "triage: scan result is unchanged" 'Semgrep \| FAIL' .security-audit/gate-report.md
+ok "triage: commit gate still blocks" deny "$(hook 'git commit -m x' "$R")"
+ok "triage: unchanged code is not triaged again" "0 1" "$(stop false) $(wc -l < "$TRIAGE_DIR/calls" | tr -d ' ')"
+echo PLANTED_SECRET > leak.txt; ok "triage: other findings still go back" 2 "$(stop false)"; has "triage: false positive is kept apart" 'Do not change the code for these' "$T/out"
+ok "triage: unchanged findings end the loop" 0 "$(stop true)"; has "triage: left for you is the secret only" 'Left for you: leak.txt:1 \(gitleaks\)\. .*Likely false positives' "$T/out"
+rm leak.txt; echo 'q=4' >> q.py; rm -f "$TRIAGE_DIR/calls"; ok "triage: off sends everything back" 2 "$(SECURE_CODING_TRIAGE=off stop false)"; ok "triage: off makes no call" no "$([ -e "$TRIAGE_DIR/calls" ] && echo yes || echo no)"
+SECURE_CODING_TRIAGE=off stop true >/dev/null; has "triage: what is left names the rule" 'Left for you: q.py:3 \(subprocess-shell-true\)' "$T/out"
+echo 'q=5' >> q.py; verdict false_positive "$(printf 'word %.0s' {1..100})"; stop false >/dev/null; has "triage: a long reason is cut at a word" 'word word \.\.\.' "$T/out"
+rm -f "$SG_DIR/out.json" "$TRIAGE_DIR/answer.json"
 
 echo "# session start"
 # Claude Code keeps SessionStart output inline only up to about 10,000 characters; past that Claude sees a file path.

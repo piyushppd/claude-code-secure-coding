@@ -13,6 +13,13 @@
 # SECURE_CODING_FIX_ROUNDS rounds (default 3; 0 only warns). What is left goes
 # to the developer; the commit gate is the hard block.
 #
+# Before findings go back, a separate Claude call without tools triages the Semgrep
+# ones (triage/ai_triage.py). Claude fixes the real and uncertain ones. Likely
+# false positives go to the developer with the reason: Claude neither changes that
+# code nor suppresses the finding. SECURE_CODING_TRIAGE=off turns this off. The
+# triage only decides who gets a finding: the scan result and the commit gate never
+# read it, so code that talks the triage round still cannot be committed.
+#
 # Unchanged code is not scanned twice, so a turn without edits costs no time.
 # =============================================================================
 set -uo pipefail
@@ -38,7 +45,7 @@ code_state() { # prints a hash of the uncommitted code and the scan settings, or
   local new
   new="$(cd "$ROOT" && git ls-files -z --others --exclude-standard | xargs -0 git hash-object -- 2>/dev/null)" || return 0
   { git -C "$ROOT" rev-parse -q --verify HEAD; git -C "$ROOT" diff --no-ext-diff --binary HEAD 2>/dev/null || git -C "$ROOT" diff --cached --binary
-    git -C "$ROOT" ls-files --others --exclude-standard; echo "$new|${SECURE_CODING_SEMGREP:-}|${SEMGREP_RULES:-}"; } | git hash-object --stdin
+    git -C "$ROOT" ls-files --others --exclude-standard; echo "$new|${SECURE_CODING_SEMGREP:-}|${SEMGREP_RULES:-}|${SECURE_CODING_TRIAGE:-}"; } | git hash-object --stdin
 }
 STATE="$(code_state)"
 [ "$ACTIVE" != "true" ] && rm -f "$ROUNDS"
@@ -60,6 +67,54 @@ finish() { # finish [MESSAGE] -> let Claude stop, and show the developer MESSAGE
 ROWS="$(sed -n '/^## Findings/,/^## Final Status/p' "$REPORT" 2>/dev/null)"
 # Line numbers move with every edit, so they do not count as a change.
 SUM="$( { echo "$RC"; printf '%s\n' "$ROWS" | awk -F'|' '/^\|/{print $2 $3 $4 $6}' | sort; } | cksum | tr ' ' '-')"
+
+# --- Triage: sets FP and REAL ("file<TAB>line<TAB>rule<TAB>reason" lines), TRIAGE_NOTE, and OPEN (failing rows that are not FP)
+FAILING="$(printf '%s\n' "$ROWS" | grep -E '^\| (Critical|High|Medium|Low|Unrated) ' | grep -v '^| Low | semgrep ')"
+FP=""; REAL=""; TRIAGE_NOTE=""; OPEN="$FAILING"
+find_python() { # sets PY to a Python 3.9 or later (python3 can be a stub on macOS and Windows)
+  local c
+  for c in python3 python "uv run --no-project python"; do
+    $c -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1 </dev/null && { PY="$c"; return 0; }
+  done
+  return 1
+}
+triage() {
+  local t="$HERE/../triage" out="$OUT/triaged.sarif" inputs=() f keys
+  rm -f "$out" "$OUT/ai-triage.md"
+  command -v claude >/dev/null 2>&1 || { TRIAGE_NOTE="AI triage did not run: the claude command was not found."; return; }
+  find_python || { TRIAGE_NOTE="AI triage did not run: Python 3.9 or later was not found."; return; }
+  # gitleaks results are read only to mask secrets in the code that is sent.
+  for f in "$OUT/semgrep.json" "$OUT"/gitleaks-*.json; do [ -s "$f" ] && inputs+=(--input "$f"); done
+  if ! { $PY "$t/sarif_normalize.py" "${inputs[@]}" -o "$OUT/findings.sarif" &&
+    (cd "$ROOT" && $PY "$t/ai_triage.py" "$OUT/findings.sarif" --backend claude-cli --tool Semgrep --skip-notes --max-findings 12 \
+      --workers 6 --call-timeout 120 --cache "$OUT/ai-triage-cache.jsonl" -o "$out" --summary "$OUT/ai-triage.md"); } \
+      >"$OUT/ai-triage.log" 2>&1 </dev/null || [ ! -s "$out" ]; then
+    TRIAGE_NOTE="AI triage did not run (more than 12 findings, or an error): see .security-audit/ai-triage.log."; return
+  fi
+  verdicts() { # verdicts JQ_CONDITION
+    jq -r --arg r "$ROOT/" '.runs[].results[] | select(.properties.aiTriage) | . as $f | .properties.aiTriage as $t
+      | any(.suppressions[]?; .properties.source == "ai-triage") as $fp | select('"$1"')
+      | [ (.locations[0].physicalLocation | (.artifactLocation.uri | ltrimstr($r) | ltrimstr("./")), (.region.startLine // 0 | tostring)), .ruleId,
+          ((if $fp then "" else ($t.verdict | sub("_"; " ")) + ": " end) + $t.rationale
+            + (if ($t.needs | length) > 0 then " Check: " + ($t.needs | join("; ")) else "" end) | gsub("[[:cntrl:]]+"; " ") | if length > 400 then (.[0:400] | sub(" [^ ]*$"; "")) + " ..." else . end) ]
+      | join("\t")' "$out" 2>/dev/null
+  }
+  FP="$(verdicts '$fp')"; REAL="$(verdicts '$fp | not')"
+  [ -n "$FP" ] || return
+  keys="$(printf '%s\n' "$FP" | awk -F'\t' '{print "| semgrep | " $1 " | " $2 " | " $3 ": "}')"
+  OPEN="$(printf '%s\n' "$FAILING" | grep -vF -- "$keys")"
+}
+if [ "${SECURE_CODING_TRIAGE:-on}" != off ] && grep -q ' semgrep ' <<< "$FAILING"; then triage; fi
+fp_text() { # the likely false positives, for the developer
+  [ -n "$FP" ] || return
+  printf '%s\n' "$FP" | awk -F'\t' 'NR <= 5 {n = split($3, r, "."); printf "%s%s:%s (%s): %s", (NR > 1 ? " | " : ""), $1, $2, r[n], $4}
+    END {if (NR > 5) printf " | and %d more in .security-audit/ai-triage.md", NR - 5}'
+}
+FP_ASK="Claude has not changed or suppressed them, and its commits stay blocked until you decide: tell Claude which ones you agree to suppress, or to change the code anyway."
+if [ -z "$OPEN" ] && [ -n "$FP" ] && [ $RC -eq 1 ]; then
+  finish "The security scan has only likely false positives left, according to AI triage. Please review: $(fp_text) $FP_ASK"
+fi
+
 ROUND=0; LAST=""
 [ -f "$ROUNDS" ] && read -r ROUND LAST < "$ROUNDS"
 case "$ROUND" in ""|*[!0-9]*) ROUND=0 ;; esac
@@ -71,8 +126,10 @@ elif [ "$ROUND" -ge "$MAX" ]; then WHY="$MAX fix rounds were used"
 elif ! printf '%s %s\n' "$((ROUND + 1))" "$SUM" > "$ROUNDS" 2>/dev/null; then WHY="the round could not be recorded in .security-audit"
 fi
 if [ -n "$WHY" ]; then
-  LEFT="$(printf '%s\n' "$ROWS" | awk -F' [|] ' '/^\| (Critical|High|Medium|Low|Unrated) /{n++; if (n <= 5) printf "%s%s:%s (%s)", (n > 1 ? "; " : ""), $3, $4, $2} END{if (n > 5) printf "; and %d more", n - 5}')"
-  finish "Security scan still failing, and Claude stopped because $WHY. $SUMMARY.${LEFT:+ Left for you: $LEFT.} Claude's commits stay blocked until the scan passes. For a false positive, tell Claude that you agree to suppress it."
+  LEFT="$(printf '%s\n' "$OPEN" | awk -F' [|] ' '/^\| (Critical|High|Medium|Low|Unrated) /{n++; what = $2
+    if ($2 == "semgrep") {split($5, p, ": "); k = split(p[1], r, "."); what = r[k]}
+    if (n <= 5) printf "%s%s:%s (%s)", (n > 1 ? "; " : ""), $3, $4, what} END{if (n > 5) printf "; and %d more", n - 5}')"
+  finish "Security scan still failing, and Claude stopped because $WHY. $SUMMARY.${LEFT:+ Left for you: $LEFT.} Claude's commits stay blocked until the scan passes. For a false positive, tell Claude that you agree to suppress it.${FP:+ Likely false positives, according to AI triage: $(fp_text)}"
 fi
 
 {
@@ -82,6 +139,15 @@ fi
   echo "If you are sure that a finding is a false positive, or the Document-Only policy applies, do not suppress it: leave the"
   echo "code, record it in SECURITY_AUDIT_REPORT.md and tell the developer why. The developer decides."
   [ $RC -eq 2 ] && echo "A tool could not run. Do not install it: give the developer the command from the notes below."
-  printf '%s\n' "$ROWS" | head -40
+  if [ -n "$TRIAGE_NOTE" ]; then echo "$TRIAGE_NOTE"; fi
+  if [ -n "$REAL" ]; then
+    echo; echo "AI triage of the Semgrep findings (a second opinion, which can be wrong). Fix these. For an uncertain one, first check what it names:"
+    printf '%s\n' "$REAL" | awk -F'\t' '{print "- " $1 ":" $2 " " $3 " - " $4}'
+  fi
+  if [ -n "$FP" ]; then
+    echo; echo "Likely false positives. Do not change the code for these and do not suppress them: the developer will be asked."
+    printf '%s\n' "$FP" | awk -F'\t' '{print "- " $1 ":" $2 " " $3}'
+  fi
+  echo; printf '%s\n' "$ROWS" | head -40
 } >&2
 exit 2
