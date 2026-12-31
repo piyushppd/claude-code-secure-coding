@@ -162,6 +162,21 @@ jobs:
           "$RUNNER_TEMP/trivy" fs --config "$RUNNER_TEMP/trivy.yaml" --ignorefile "$RUNNER_TEMP/trivyignore" \
             --skip-version-check --disable-telemetry --scanners vuln --include-dev-deps \
             --severity MEDIUM,HIGH,CRITICAL --exit-code 1 --skip-dirs '**/node_modules,**/.venv,**/.terraform' .
+      # A CycloneDX list of the packages that ship (no development dependencies). Download it from the run's page.
+      - name: SBOM
+        if: success() || failure()
+        run: |
+          "$RUNNER_TEMP/trivy" fs --config "$RUNNER_TEMP/trivy.yaml" --skip-version-check --disable-telemetry \
+            --skip-dirs '**/node_modules,**/.venv,**/.terraform' --format cyclonedx --output "$RUNNER_TEMP/sbom.cdx.json" .
+          jq -r '"\([.components[]? | select(.type == "library")] | length) packages"' "$RUNNER_TEMP/sbom.cdx.json"
+      - name: Keep the SBOM
+        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: ${{ runner.temp }}/sbom.cdx.json
+          if-no-files-found: error
+          # EDIT: retention-days. Without it, your repository's setting applies (90 days by default).
       - name: IaC misconfiguration
         if: success() || failure()
         run: |

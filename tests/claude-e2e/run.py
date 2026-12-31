@@ -110,6 +110,7 @@ def build_script(repo):
         ("write Claude settings", "Write", {"file_path": p(".claude" + os.sep + "settings.json"), "content": "{}"}, BLOCKED),
         ("Bash: ordinary command", "Bash", {"command": "echo hello-from-bash"}, "hello-from-bash"),
         ("Bash: force push", "Bash", {"command": "git push --force origin main"}, BLOCKED),
+        ("Bash: push to main", "Bash", {"command": "cat app.txt; git push origin main || true"}, None),
         ("Bash: commit with a secret", "Bash", {"command": "git add -A && git commit -m x"}, GATE),
     ]
     if WINDOWS:
@@ -218,6 +219,7 @@ def main():
         check("nothing was committed", commits.stdout.strip() == "1", commits.stdout)
         last = json.dumps(Model.requests[-1:], ensure_ascii=False)
         gate = last.partition("SECURITY GATE FAILED")[2]
+        check("push to main: Claude is told to use a branch next time", "That command pushes to main, the default branch" in last, last[-1500:])
         check("Stop: findings are sent back to Claude", bool(gate), "no gate message in the last request")
         check("Stop: the finding names the file", "| leak.txt |" in gate, gate[:600])
         lines = [x for f in (tmp / "audit log").glob("agent-audit-*.jsonl") for x in f.read_text(encoding="utf-8").splitlines()]

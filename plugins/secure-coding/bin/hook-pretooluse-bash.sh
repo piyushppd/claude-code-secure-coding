@@ -10,6 +10,8 @@
 #    changes (staged, unstaged and untracked, so `git add x && git commit`,
 #    `commit -a` and `commit <paths>` are covered), with the build-based Java
 #    tools included. Findings or a missing tool deny the commit.
+# 3. Push warning: a push to the default branch is allowed, but the developer is
+#    told that it skips review. SECURE_CODING_PUSH_WARNING=off turns this off.
 # =============================================================================
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -102,14 +104,17 @@ target_dir() { # target_dir ARGUMENT -> sets DIR to that folder, relative to DIR
   case "$t" in "~") t="${HOME:-}" ;; "~/"*) t="${HOME:-}/${t:2}" ;; esac
   case "$t" in /*|\\*|[A-Za-z]:*) DIR="$t" ;; *) DIR="$DIR/$t" ;; esac
 }
-if [[ "$C" =~ $RE_COMMIT ]]; then
-  # Scan the repository the commit goes to: `git -C DIR`, a leading `cd DIR &&`, or the current directory.
+repo_dir() { # sets DIR to the repository that git works on: `git -C DIR`, a leading `cd DIR &&`, or the current directory
   DIR="${CWD:-${CLAUDE_PROJECT_DIR:-$PWD}}"
   RE_C="${G}${S}+-C${S}+(${ARG})"
   RE_CD="^${S}*([cC][dD]|[sS][eE][tT]-[lL][oO][cC][aA][tT][iI][oO][nN]|[pP][uU][sS][hH][dD])(${S}+-(Literal)?Path)?${S}+(${ARG})${S}*(&&|;)"
   if [[ "$C" =~ $RE_CD ]]; then target_dir "${BASH_REMATCH[4]}"; fi
   if [[ "$C" =~ $RE_C ]]; then target_dir "${BASH_REMATCH[2]}"; fi
   git -C "$DIR" rev-parse --show-toplevel >/dev/null 2>&1 || DIR="${CLAUDE_PROJECT_DIR:-$PWD}"
+}
+MSG=""; CONTEXT=""   # shown to the developer; told to Claude
+if [[ "$C" =~ $RE_COMMIT ]]; then
+  repo_dir
   export CLAUDE_PROJECT_DIR="$DIR"
   ROOT="$(git -C "$DIR" rev-parse --show-toplevel 2>/dev/null || echo "$DIR")"
   SUMMARY="$("$HERE/security-audit.sh" --scope changed --report "$ROOT/.security-audit/gate-report.md" 2>&1)"
@@ -120,6 +125,56 @@ if [[ "$C" =~ $RE_COMMIT ]]; then
   fi
   audit_event commit-allowed commit-gate "$SUMMARY"
   NOSEM="$(sed -n 's/^- \*\*\(New scanner suppressions.*\)$/\1/p' "$ROOT/.security-audit/gate-report.md" 2>/dev/null | tr -d '*')"
-  [ -n "$NOSEM" ] && jq -n --arg m "Commit allowed. $NOSEM." '{systemMessage: $m}'
+  [ -n "$NOSEM" ] && MSG="Commit allowed. $NOSEM."
 fi
+
+# --- 3. Push warning ---------------------------------------------------------
+# Only a warning: branch protection on the server is the control that can enforce this (SSP SD-2).
+RE_PUSH="(^|[^[:alnum:]_-])${G}(${S}+(-[cC]${S}+${ARG}|--?${ARG}))*${S}+push(${S}[^;&|)}]*|[;&|)}\"']|\$)"
+RE_SWITCH="(^|[^[:alnum:]_-])${G}(${S}+(-[cC]${S}+${ARG}|--?${ARG}))*${S}+(checkout|switch)${S}+(-[bBcC]${S}+)?([^-[:space:];&|][^[:space:];&|]*)"
+default_push() { # default_push ARGUMENTS -> 0 when `git push ARGUMENTS` reaches the default branch; sets BRANCH
+  local words w skip=0 remote="" refs=() def
+  read -r -a words <<< "${1//[\"\']/}"
+  for w in ${words[@]+"${words[@]}"}; do
+    [ $skip -eq 1 ] && { skip=0; continue; }
+    case "$w" in
+      *[\<\>]*) break ;;                         # a redirection ends the arguments
+      -n|--dry-run) return 1 ;;
+      --all|--branches) refs+=(:) ;;
+      -o|--push-option|--receive-pack|--exec|--repo) skip=1 ;;
+      -*) ;;
+      *) if [ -z "$remote" ]; then remote="$w"; else refs+=("$w"); fi ;;
+    esac
+  done
+  def="$(git -C "$DIR" symbolic-ref -q --short "refs/remotes/${remote:-origin}/HEAD" 2>/dev/null)"; def="${def#*/}"
+  [ "${#refs[@]}" -gt 0 ] || refs=(HEAD)
+  for w in "${refs[@]}"; do
+    [ "$w" = : ] && { BRANCH="${def:-main}"; return 0; }   # every branch
+    w="${w#+}"; w="${w##*:}"; w="${w#refs/heads/}"
+    case "$w" in HEAD|@) w="$CURRENT" ;; esac
+    if [ -n "$def" ]; then [ "$w" = "$def" ]; else [ "$w" = main ] || [ "$w" = master ]; fi && { BRANCH="$w"; return 0; }
+  done
+  return 1
+}
+if [ "${SECURE_CODING_PUSH_WARNING:-on}" != off ] && [[ "$C" =~ $RE_PUSH ]]; then
+  repo_dir
+  CURRENT="$(git -C "$DIR" symbolic-ref -q --short HEAD 2>/dev/null)"
+  [[ "$C" =~ $RE_PUSH ]] && BEFORE="${C%%"${BASH_REMATCH[0]}"*}"
+  # "git switch -c feature && git push": the branch changes before the push runs.
+  if [[ "$BEFORE" =~ $RE_SWITCH ]]; then
+    if [ -n "${BASH_REMATCH[8]}" ] || git -C "$DIR" show-ref -q --verify "refs/heads/${BASH_REMATCH[9]}"; then CURRENT="${BASH_REMATCH[9]}"; fi
+  fi
+  REST="$C"
+  while [[ "$REST" =~ $RE_PUSH ]]; do
+    MATCH="${BASH_REMATCH[0]}"; ARGS="${MATCH#*push}"
+    if default_push "$ARGS"; then
+      MSG="${MSG:+$MSG }Claude is pushing straight to $BRANCH, the default branch, so this change skips pull request review. To stop such pushes for everyone, turn on branch protection."
+      CONTEXT="That command pushes to $BRANCH, the default branch. It was allowed, and the developer was warned. Unless the developer asked for it, push to a feature branch and open a pull request next time."
+      break
+    fi
+    REST="${REST#*"$MATCH"}"
+  done
+fi
+[ -n "$MSG" ] && jq -n --arg m "$MSG" --arg c "$CONTEXT" '{systemMessage: $m}
+  + (if $c == "" then {} else {hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $c}} end)'
 exit 0

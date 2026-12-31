@@ -15,10 +15,10 @@ anything is committed.
 | **Secure coding standards** | Loaded into every session: OWASP Top 10 / CWE Top 25 practices, input validation, injection prevention, auth and session rules, crypto defaults, secrets handling, logging, AI/LLM and Terraform patterns, and a fix-or-document policy for findings. |
 | **Scan, fix, rescan loop** (Stop hook) | When Claude finishes, scans what it changed: code in every language (Semgrep), secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit, and Trivy for Go, Rust, .NET, Ruby, PHP, Dart, Swift and Elixir lockfiles), SAST on changed files (Bandit + Ruff, ESLint security rules), and IaC misconfiguration if a Terraform, Dockerfile, Kubernetes/Helm or CloudFormation file changed (Trivy). Semgrep findings are triaged by a separate Claude call: Claude fixes the real ones, likely false positives go to you. The scan runs again, for up to three rounds ([details](#semgrep-in-claudes-coding-loop)). |
 | **Commit gate** (PreToolUse hook) | Before any `git commit` by Claude, runs the full gate, including Semgrep, OWASP Dependency-Check and SpotBugs + FindSecBugs for Java. Findings, or a required tool that is missing, **block the commit**. |
-| **Command guard** | Covers the Bash, Monitor and PowerShell tools. Blocks `curl \| sh`, `irm \| iex`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. |
+| **Command guard** | Covers the Bash, Monitor and PowerShell tools. Blocks `curl \| sh`, `irm \| iex`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. Warns, without blocking, when Claude pushes to the default branch. |
 | **File guard** (PreToolUse hook) | Claude cannot read `.env` files, private keys, Terraform state or cloud, SSH and registry credentials, and cannot edit the exceptions register, gitleaks config, the recorded architecture baseline, the agent audit log, Claude Code settings or installed plugins. It also blocks turning the plugin off from the shell. A plugin cannot ship deny rules, so this hook enforces them wherever the plugin is installed. |
 | **Agent audit log** | Records what Claude did on the developer's computer: commands, file paths, web addresses, blocked actions and commits, with secrets masked. A local file that a security reviewer can read later ([details](#agent-audit-log)). |
-| **`/secure-coding:security-audit`** | Full audit of the repository: fixes what is safe to fix, documents the rest, and writes `SECURITY_AUDIT_REPORT.md`. |
+| **`/secure-coding:security-audit`** | Full audit of the repository: fixes what is safe to fix, documents the rest, and writes `SECURITY_AUDIT_REPORT.md`, with a fix-by date for each finding, and a software bill of materials (SBOM). |
 | **`/secure-coding:security-architecture`** | Writes a security architecture document from the README, architecture diagrams, observability specs and infrastructure code, using a template aligned to the GovTech SSP (IM8 Reform) control families. Each claim cites a source, and changes from the agreed baseline architecture are listed with their security impact. |
 | **AI triage** (optional) | Merges gitleaks, SonarQube, Semgrep or any SARIF output into one SARIF file, then has Claude mark each finding true positive, false positive or uncertain with a rationale. Uncertain findings say what is missing and go to a person. Measured against the OWASP Benchmark: 69.3% → 98.1% precision with no real finding dismissed ([eval](evals/semgrep-owasp-benchmark/README.md)). |
 
@@ -135,6 +135,8 @@ in CI, so commits that never went through Claude Code are covered too. Each proj
 | `dependencies-iac` | A missing lockfile, or a MEDIUM or higher Trivy advisory or misconfiguration not accepted in `.security-exceptions.tsv` |
 | `sonarqube` (optional, default branch only) | A failed quality gate |
 
+The `dependencies-iac` job also keeps an SBOM of the packages that ship (CycloneDX, from Trivy) as the run's `sbom` artifact.
+
 **Differences from the plugin:** CI uses Trivy for every dependency ecosystem, not pip-audit, npm audit or OWASP
 Dependency-Check, so results can differ. It does not run Bandit, Ruff, ESLint or SpotBugs, and it runs Semgrep on every
 pull request.
@@ -162,6 +164,25 @@ committed, it is flagged by every `--history` scan, even after it is removed. Te
 (advisory id, expiry date, ticket, reason). Every advisory in a finding must be listed, and an entry stops working on
 its expiry date. Secrets use `.gitleaks.toml` / `.gitleaksignore`; SAST uses inline suppressions with a
 `[SECURITY-TRADEOFF]` note. Claude cannot edit these files.
+
+## Values that your agency sets
+
+The published SSP profiles leave numbers such as days and password length to each agency. The plugin has a default for each, and marks
+it as a default. Replace them with the values in your System Security Plan, as environment variables, for example under `env` in managed settings:
+
+| Variable | SSP control | Plugin default | Used for |
+|---|---|---|---|
+| `SECURE_CODING_PASSWORD_MIN` | AS-5 | `15` characters ([NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b/authenticators), password as the only factor) | Code that Claude writes |
+| `SECURE_CODING_SESSION_HOURS` | AS-11 | `12` hours | Code that Claude writes |
+| `SECURE_CODING_FIX_DAYS` | ST-5, SD-6 | `critical=15,high=30,medium=90,low=180,secret=1` | The **Fix by** column in `SECURITY_AUDIT_REPORT.md` |
+
+- **Fix-by dates.** The full audit keeps the date on which each finding was first seen (**Found**) by reading the previous report, so commit
+  `SECURITY_AUDIT_REPORT.md` in a private repository. Without the previous report, the dates start again. Late findings are marked `OVERDUE`. The dates inform people;
+  they never change PASS or FAIL. The CI template does not calculate dates.
+- **SBOM.** With Trivy installed and versions locked, the full audit writes `.security-audit/sbom.cdx.json`. Git ignores that folder. For a
+  record per build, use the one from the pipeline.
+- **Push warning.** When Claude pushes to the default branch, you see a warning and the push continues. `SECURE_CODING_PUSH_WARNING=off`
+  turns it off. Only branch protection on the server can enforce the rule (SD-2), for people as well as for Claude.
 
 ## Agent audit log
 
@@ -507,6 +528,9 @@ tests/                                 offline tests (CI on macOS, Windows and L
 
 ## Framework alignment (our mapping)
 
+- **GovTech SSP (IM8 Reform):** supports SD-1, SD-2, SD-4, SD-5, SD-6, SC-4, ST-5 and, in the code that Claude writes, AS-1 to AS-15. It does not
+  meet them by itself: most are pipeline, repository or system controls. We follow the [live site](https://info.standards.tech.gov.sg/ssp/).
+  The [OSCAL copy on GitHub](https://github.com/GovTechSG/tech-standards) still held the May 2025 release on 31 Dec 2026, with different levels for some controls.
 - **NIST SSDF (SP 800-218 / 800-218A):** PW.4, PW.5, PW.7/PW.8, PS.1, RV.1.
 - **NIST SP 800-53:** SA-11, SA-15, SI-10, IA-5, SC-13.
 - **CSA (Singapore) Guidelines and Companion Guide on Securing AI Systems, and the Agentic AI addendum:** secure
@@ -541,6 +565,8 @@ tests/                                 offline tests (CI on macOS, Windows and L
   planted flaws in Python, JavaScript, PHP, Ruby, C#, Go and Java. `p/owasp-top-ten` alone missed the injection flaws in Go and Java,
   so `p/default` was added. On a Mac (Apple silicon, 30 Dec 2026) a live Claude wrote
   unsafe Go code when asked to, got two findings back, and fixed them in one round; each scan took 3 to 5 seconds. Not yet used in daily work.
+- **Agency values, fix-by dates, SBOM and push warning** (v1.12.0, Linux, 31 Dec 2026): automated tests, the real CLI with a scripted model for the push
+  warning, and Trivy 0.77.0 for the SBOM. Not yet run in a real GitHub Actions pipeline or used in daily work.
 - **Triage in the coding loop** (v1.11.0, Linux, 31 Dec 2026): automated tests with scripted verdicts, and the real CLI with a scripted model.
   Not yet run with a live model in the loop; the [eval](evals/semgrep-owasp-benchmark/README.md) measured the same prompt and default model.
 - **Agent audit log** (v1.9.0): checked by the automated tests only. Not yet used in daily work on a Mac or Windows PC.
