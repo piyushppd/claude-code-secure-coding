@@ -44,6 +44,20 @@ exit "$(cat "$SG_DIR/rc" 2>/dev/null || echo 0)"'
 export TRIAGE_DIR="$T/triage"; mkdir -p "$TRIAGE_DIR"
 stub claude 'cat > "$TRIAGE_DIR/prompt"; echo x >> "$TRIAGE_DIR/calls"; [ -f "$TRIAGE_DIR/answer.json" ] || exit 1
 jq -c "{is_error:false,structured_output:.}" "$TRIAGE_DIR/answer.json"'
+case "${STUB_VIA_BASH:-$OSTYPE}" in msys*|cygwin*|yes)   # Python on Windows cannot start a script stub by itself: it goes through bash
+  mkdir -p "$T/py"; cat > "$T/py/sitecustomize.py" <<'PY'
+import os, subprocess
+_run = subprocess.run
+def run(cmd, *a, **k):
+    if os.path.basename(cmd[0]).lower() == "claude":
+        cmd = [os.environ["STUB_BASH"], os.environ["STUB_CLAUDE"], *cmd[1:]]
+    return _run(cmd, *a, **k)
+subprocess.run = run
+PY
+  winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+  STUB_BASH="$(winpath "$BASH_UNDER_TEST")"; STUB_CLAUDE="$(winpath "$STUB/claude")"; PYTHONPATH="$(winpath "$T/py")"
+  export STUB_BASH STUB_CLAUDE PYTHONPATH ;;
+esac
 verdict() { rm -f "$TRIAGE_DIR/calls"; jq -n --arg v "$1" --arg r "$2" --argjson n "${3:-[]}" '{verdict:$v,confidence:"high",rationale:$r,needs:$n}' > "$TRIAGE_DIR/answer.json"; }
 
 new_repo() { # new_repo NAME -> sets R, with one commit
