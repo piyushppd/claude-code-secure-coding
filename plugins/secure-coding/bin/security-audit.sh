@@ -158,7 +158,7 @@ have() {
 py_tool() { # py_tool DIR TOOL -> prints command prefix or returns 1
   local dir="$1" tool="$2"
   if { [ -x "$dir/.venv/bin/$tool" ] || [ -x "$dir/.venv/Scripts/$tool.exe" ]; } && have uv; then
-    echo "uv run --project $dir --no-sync $tool"; return 0
+    echo "uv run --project $dir --no-sync --frozen $tool"; return 0
   fi
   if have "$tool"; then echo "$tool"; return 0; fi
   return 1

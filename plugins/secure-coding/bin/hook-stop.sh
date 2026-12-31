@@ -73,7 +73,7 @@ FAILING="$(printf '%s\n' "$ROWS" | grep -E '^\| (Critical|High|Medium|Low|Unrate
 FP=""; REAL=""; TRIAGE_NOTE=""; OPEN="$FAILING"
 find_python() { # sets PY to a Python 3.9 or later (python3 can be a stub on macOS and Windows)
   local c
-  for c in python3 python "uv run --no-project python"; do
+  for c in python3 python "uv run --no-project --frozen python"; do
     $c -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1 </dev/null && { PY="$c"; return 0; }
   done
   return 1
