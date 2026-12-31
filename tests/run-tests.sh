@@ -31,7 +31,7 @@ else hits=$(git diff HEAD --name-only -G PLANTED_SECRET 2>/dev/null); fi
 [ -z "$hits" ] && { echo "[]" > "$rep"; exit 0; }
 printf "%s\n" "$hits" | jq -R "{File:., StartLine:1, RuleID:\"stub\"}" | jq -s . > "$rep"; exit 1'
 
-# semgrep stub (optional full-audit step): copies $SG_DIR/out.json (default: no results) to --output and exits with
+# semgrep stub: copies $SG_DIR/out.json (default: no results) to --output and exits with
 # $SG_DIR/rc; records argv. A stub, so a semgrep installed on the test machine never runs here.
 export SG_DIR="$T/sg"; mkdir -p "$SG_DIR"
 stub semgrep '
@@ -191,13 +191,16 @@ echo x >> README.md; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "go: not 
 touch go.sum; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "go: runs when go.sum changed" 2 "$RC"
 new_repo rust; touch Cargo.lock; SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "rust: Cargo.lock detected" 2 "$RC"
 
-echo "# semgrep (optional, full scope only)"
+echo "# semgrep"
 SG_BAD='{"results":[{"check_id":"python.lang.security.audit.subprocess-shell-true","path":"app.py","start":{"line":3},"extra":{"severity":"ERROR","message":"shell=True\nis dangerous"}}],"errors":[]}'
 SG_INFO='{"results":[{"check_id":"generic.info","path":"app.py","start":{"line":1},"extra":{"severity":"INFO","message":"note"}}],"errors":[]}'
 new_repo sg; echo 'x=1' > app.py
-SECURITY_AUDIT_HIDE_TOOLS=semgrep audit full; ok "semgrep: not installed is skipped" 0 "$RC"; has "semgrep: skip noted" 'Semgrep skipped' "$REP"
-: > "$SG_DIR/argv"; audit full; ok "semgrep: no results passes" 0 "$RC"; has "semgrep: summary row" '\| Semgrep \| PASS \|' "$REP"
-has "semgrep: metrics off" '--metrics=off' "$SG_DIR/argv"; has "semgrep: default OWASP rules" '--config p/owasp-top-ten' "$SG_DIR/argv"
+SECURITY_AUDIT_HIDE_TOOLS=semgrep audit full; ok "semgrep: not installed is BLOCKED" 2 "$RC"; has "semgrep: install command given" 'uv tool install (--force )?semgrep' "$REP"
+stub uname 'echo x86_64'; ok "semgrep: Intel Mac gets the last version built for it" "uv tool install --force semgrep==1.182.1" "$(OSTYPE=darwin25; . "$BIN/platform.sh"; install_hint semgrep)"; rm "$STUB/uname"
+SECURE_CODING_SEMGREP=off audit full; ok "semgrep: turned off does not block" 0 "$RC"; has "semgrep: report says it is off" '\| Semgrep \| OFF \|' "$REP"
+has "semgrep: off, and nothing else scanned the code" '\| SAST \| NOT RUN \|' "$REP"; has "semgrep: off, warning names the language" 'no scanner checked.*\.py' "$REP"
+: > "$SG_DIR/argv"; audit full; ok "semgrep: no results passes" 0 "$RC"; has "report: no dependency audit is not a PASS" 'Dependency Audit \| NOT RUN' "$REP"; has "semgrep: summary row" '\| Semgrep \| PASS \|' "$REP"
+has "semgrep: metrics off" '--metrics=off' "$SG_DIR/argv"; has "semgrep: default rules" '--config p/owasp-top-ten --config p/default' "$SG_DIR/argv"
 : > "$SG_DIR/argv"; SEMGREP_RULES='rules/local.yml, p/secrets' audit full
 has "semgrep: SEMGREP_RULES used" '--config rules/local.yml --config p/secrets' "$SG_DIR/argv"
 echo "$SG_BAD" > "$SG_DIR/out.json"; audit full; ok "semgrep: ERROR result fails" 1 "$RC"
@@ -206,7 +209,18 @@ python3 "$BIN/../triage/sarif_normalize.py" --audit-dir .security-audit -o "$T/f
 ok "semgrep: audit findings reach AI triage" "Semgrep app.py 3" "$(jq -r '.runs[]|select((.results|length)>0)|"\(.tool.driver.name) \(.results[0].locations[0].physicalLocation|"\(.artifactLocation.uri) \(.region.startLine)")"' "$T/findings.sarif")"
 echo "$SG_INFO" > "$SG_DIR/out.json"; audit full; ok "semgrep: INFO is listed, not failed" 0 "$RC"; has "semgrep: INFO row" '\| Low \| semgrep' "$REP"
 rm "$SG_DIR/out.json"; echo 7 > "$SG_DIR/rc"; audit full; ok "semgrep: error is BLOCKED" 2 "$RC"
-: > "$SG_DIR/argv"; echo 'y=2' >> app.py; audit changed; ok "semgrep: never runs in the gate scopes" 0 "$(wc -l < "$SG_DIR/argv" | tr -d ' ')"
+rm "$SG_DIR/rc"; : > "$SG_DIR/argv"; git add app.py; git commit -qm x; echo hi >> README.md; audit changed
+ok "semgrep: not run when no code changed" 0 "$(wc -l < "$SG_DIR/argv" | tr -d ' ')"
+SECURITY_AUDIT_HIDE_TOOLS=semgrep audit changed; ok "semgrep: not needed when no code changed" 0 "$RC"
+echo 'y=2' >> app.py; mkdir "a b"; echo 'z=1' > "a b/new.go"; audit changed
+has "semgrep: changed files only, new results only" '--baseline-commit HEAD \./a b/new\.go \./app\.py$' "$SG_DIR/argv"
+echo "$SG_BAD" > "$SG_DIR/out.json"; audit changed; ok "semgrep: finding fails (changed)" 1 "$RC"
+sed 's/app.py/other.py/' <<< "$SG_BAD" > "$SG_DIR/out.json"; audit changed; ok "semgrep: result in an unchanged file is left out" 0 "$RC"
+rm "$SG_DIR/out.json"; : > "$SG_DIR/argv"; echo 'a b/' > .semgrepignore; audit changed; ok "semgrep: .semgrepignore applies to changed files" 0 "$(grep -c new.go "$SG_DIR/argv")"; rm .semgrepignore
+echo '{"results":[],"errors":[],"paths":{"scanned":["app.py"]}}' > "$SG_DIR/out.json"; audit full; has "semgrep: a language without rules is not reported as clean" 'SAST \| SEMGREP ONLY \(not run: \.go\)' "$REP"
+echo 'w=1 # nosemgrep: a.b' >> app.py; audit changed; ok "semgrep: a new suppression does not fail" 0 "$RC"; has "semgrep: a new suppression is listed" 'suppressions.*app.py:3' "$REP"
+rm "$SG_DIR/out.json"; echo 7 > "$SG_DIR/rc"; audit changed; ok "semgrep: error is BLOCKED (changed)" 2 "$RC"
+ok "semgrep: tried again without the baseline" 1 "$(tail -1 "$SG_DIR/argv" | grep -vc baseline)"
 rm -f "$SG_DIR/rc"
 
 echo "# sonarqube (optional, full scope only)"
@@ -324,12 +338,26 @@ ok "gate follows cwd" deny "$(hook 'git commit -m x' "$OTHER")"
 echo "# stop hook"
 R="$OTHER"; stop() { jq -n --arg d "$R" --argjson a "$1" '{cwd:$d,stop_hook_active:$a}' | CLAUDE_PROJECT_DIR="$R" "$BASH_UNDER_TEST" "$BIN/hook-stop.sh" >"$T/out" 2>&1; echo $?; }
 ok "findings send Claude back" 2 "$(stop false)"
-ok "second time warns only" 0 "$(stop true)"; has "warning shown" systemMessage "$T/out"
+ok "unchanged findings: warns only" 0 "$(stop true)"; has "warning shown" 'systemMessage.*did not change' "$T/out"; has "warning lists what is left" 'Left for you: .*leak.txt' "$T/out"
+ok "unchanged code is not scanned again" 0 "$(stop false)"; ok "and nothing is shown" 0 "$(wc -c < "$T/out" | tr -d ' ')"
+for i in 1 2 3; do echo PLANTED_SECRET > "leak$i.txt"; mv "leak$i.txt" "$OTHER/"; ok "fix round $i goes back to Claude" 2 "$(stop "$([ $i = 1 ] && echo false || echo true)")"; done
+has "round number shown" 'fix round 3 of 3' "$T/out"
+echo PLANTED_SECRET > "$OTHER/leak4.txt"; ok "stops after three rounds" 0 "$(stop true)"; has "says why" '3 fix rounds were used' "$T/out"
+echo x > "$OTHER/new.txt"; ok "0 rounds only warns" 0 "$(SECURE_CODING_FIX_ROUNDS=0 stop false)"; has "0 rounds: warning shown" 'fix loop is off' "$T/out"
+rm "$OTHER"/leak*.txt; echo 'q=1' > "$OTHER/q.py"; echo "${SG_BAD/app.py/q.py}" > "$SG_DIR/out.json"
+ok "loop: Semgrep finding goes back to Claude" 2 "$(stop false)"; has "loop: finding is in the message" '\| semgrep \| q.py \| 3' "$T/out"
+rm "$SG_DIR/out.json"; echo 'q=2' > "$OTHER/q.py"; ok "loop: fixed code passes" 0 "$(stop true)"
+echo 'q=3 # nosemgrep: a' > "$OTHER/q.py"; ok "loop: suppression passes" 0 "$(stop false)"; echo 'q=4 # nosec B1' > "$OTHER/q.py"; stop false >/dev/null; has "loop: Bandit suppressions are shown too" 'systemMessage.*suppressions.*q.py:1' "$T/out"
+echo 'q=3 # nosemgrep: a' > "$OTHER/q.py"; stop false >/dev/null; has "loop: and the developer is told" 'systemMessage.*suppressions.*q.py:1' "$T/out"
+ok "commit gate tells the developer too" 1 "$(jq -n --arg d "$OTHER" '{cwd:$d,tool_name:"Bash",tool_input:{command:"git commit -m x"}}' | "$BASH_UNDER_TEST" "$BIN/hook-pretooluse-bash.sh" | jq -r .systemMessage | grep -c q.py:1)"
 
 echo "# session start"
 # Claude Code keeps SessionStart output inline only up to about 10,000 characters; past that Claude sees a file path.
-SS_OUT="$(PATH="/usr/bin:/bin" "$BASH_UNDER_TEST" "$BIN/session-start.sh" </dev/null)"
+SS_OUT="$(PATH="/usr/bin:/bin" HOME=/nonexistent "$BASH_UNDER_TEST" "$BIN/session-start.sh" </dev/null)"
 ok "standards loaded" yes "$(printf '%s' "$SS_OUT" | grep -q '^# Secure coding standards' && echo yes)"
+[ -e /opt/homebrew/bin/semgrep ] || [ -e /usr/local/bin/semgrep ] ||   # found there by platform.sh on a developer's Mac
+ok "missing Semgrep is announced" yes "$(printf '%s' "$SS_OUT" | grep -q "missing:.* semgrep.*uv tool install .*semgrep" && echo yes)"
+ok "but not when it is turned off" 0 "$(SECURE_CODING_SEMGREP=off PATH="/usr/bin:/bin" HOME=/nonexistent "$BASH_UNDER_TEST" "$BIN/session-start.sh" </dev/null | grep -c "missing:.*semgrep")"
 ok "standards fit inline (<9800 chars, with tool warning)" yes "$([ "$(printf '%s' "$SS_OUT" | wc -m)" -lt 9800 ] && echo yes)"
 
 echo "# file guard"

@@ -1,6 +1,6 @@
 {
   "name": "secure-coding",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "Secure-by-default coding for Claude Code on macOS and Windows: loads secure coding standards every session, scans changes when Claude finishes, gates every git commit (gitleaks, dependency audit, SAST), keeps an agent audit log and adds the /secure-coding:security-audit and /secure-coding:security-architecture skills.",
   "author": { "name": "piyushppd" },
   "homepage": "https://github.com/piyushppd/claude-code-secure-coding",

@@ -2,7 +2,7 @@
 """Runs the real Claude Code CLI with this plugin against a scripted model, to prove the hooks start and decide.
 
 A local HTTP server plays the Anthropic Messages API: it answers each request with the next tool call of the script, so
-no sign-in is needed and no code leaves the machine. gitleaks must be installed; the API key here is a dummy.
+no sign-in is needed and no code leaves the machine. gitleaks and semgrep must be installed; the API key here is a dummy.
 Run: python3 tests/claude-e2e/run.py [--claude PATH] [--debug]"""
 import argparse
 import json
@@ -26,6 +26,7 @@ STANDARDS = "# Secure coding standards"
 class Model(BaseHTTPRequestHandler):
     """Streams the next scripted tool call to the main conversation; anything else gets a plain 'ok'."""
     script, results, requests, lock = [], {}, [], threading.Lock()
+    fixes = []  # tool calls for the loop test: number N is sent after the Stop hook has failed N times
 
     def log_message(self, *_):
         pass
@@ -49,7 +50,11 @@ class Model(BaseHTTPRequestHandler):
                         if part.get("type") == "tool_result":
                             self.results[part["tool_use_id"]] = json.dumps(part, ensure_ascii=False)
                 n = len(self.results)
-                if n < len(self.script):
+                failures = json.dumps(body["messages"]).count("SECURITY GATE FAILED")
+                if self.fixes:
+                    if n <= failures and n < len(self.fixes):
+                        block = {"type": "tool_use", "id": f"toolu_{n:04d}", "name": "Write", "input": self.fixes[n]}
+                elif n < len(self.script):
                     name, tool, args, _ = self.script[n]
                     block = {"type": "tool_use", "id": f"toolu_{n:04d}", "name": tool, "input": args}
         return self.stream(body.get("model", "m"), block)
@@ -108,6 +113,41 @@ def build_script(repo):
             ("PowerShell: commit with a secret", "PowerShell", {"command": "git add -A; git commit -m x"}, GATE),
         ]
     return steps
+
+
+RULE = """rules:
+  - id: shell-true
+    languages: [python]
+    severity: ERROR
+    message: shell=True runs a shell
+    pattern: subprocess.$F(..., shell=True, ...)
+"""
+
+
+def loop_test(check, tmp, cmd, env):
+    """Claude writes unsafe code, Semgrep finds it, the finding goes back, Claude fixes it, the rescan passes."""
+    repo, log = tmp / "loop repo", tmp / "loop audit log"
+    repo.mkdir()
+    rules = tmp / "rules.yml"
+    rules.write_text(RULE)
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    app = str(repo / "app.py")
+    bad = "import subprocess\n\n\ndef run(name):\n    subprocess.run('ls ' + name, shell=True)\n"
+    good = "import subprocess\n\n\ndef run(name):\n    subprocess.run(['ls', '--', name], check=True)\n"
+    Model.results, Model.requests = {}, []
+    # The second call changes the code but not the problem's cause: two problems, then none.
+    Model.fixes = [{"file_path": app, "content": c} for c in (bad, bad + "    subprocess.call(name, shell=True)\n", good)]
+    done = subprocess.run(cmd, cwd=repo, env=dict(env, SEMGREP_RULES=str(rules), SECURE_CODING_AUDIT_DIR=str(log)), stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+    check("loop: Claude Code ran", done.returncode == 0, done.stdout + done.stderr)
+    last = json.dumps(Model.requests[-1:], ensure_ascii=False)
+    check("loop: the Semgrep finding went back to Claude", "| semgrep | app.py | 5 |" in last, last[-1500:])
+    check("loop: two fix rounds", "fix round 2 of 3" in last and "fix round 3 of 3" not in last, last[-1500:])
+    check("loop: the code is fixed", (repo / "app.py").read_text() == good)
+    report = (repo / ".security-audit/gate-report.md").read_text(encoding="utf-8")
+    check("loop: the last scan passed", "| Semgrep | PASS |" in report and "| Overall | PASS |" in report, report)
 
 
 def main():
@@ -184,6 +224,7 @@ def main():
               and "hello-from-bash\\n" not in "".join(lines), "")
         if a.debug and (tmp / "debug.log").exists():
             print("\n".join(x for x in (tmp / "debug.log").read_text(errors="replace").splitlines() if "ook" in x)[-8000:])
+        loop_test(check, tmp, cmd, env)
         server.shutdown()
     print(f"{failed} failed ({platform.system()})")
     return 1 if failed else 0

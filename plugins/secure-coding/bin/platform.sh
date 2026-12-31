@@ -42,7 +42,9 @@ install_hint() { # install_hint TOOL -> how to install it on this platform
     windows:jq) echo "winget install jqlang.jq" ;;
     windows:gitleaks) echo "winget install Gitleaks.Gitleaks" ;;
     windows:trivy) echo "winget install AquaSecurity.Trivy" ;;
-    windows:semgrep) echo "uv tool install semgrep" ;;
+    *:semgrep) # 1.182.1 is the last release with a build for Intel Macs; a newer one installs there but cannot scan
+      if [ "$PLATFORM" = macos ] && [ "$(uname -m)" = x86_64 ]; then echo "uv tool install --force semgrep==1.182.1"
+      else echo "uv tool install semgrep"; fi ;;
     windows:*) echo "see its website" ;;
     *) echo "brew install $1" ;;
   esac

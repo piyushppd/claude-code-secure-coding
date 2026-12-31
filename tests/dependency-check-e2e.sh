@@ -5,6 +5,7 @@
 # The database is downloaded once and shared by all runs, to stay well inside the NVD rate limit.
 set -uo pipefail
 : "${NVD_API_KEY:?set NVD_API_KEY (from a secret store, never in a file)}" "${DC_DATA:?set DC_DATA}"
+export SECURE_CODING_SEMGREP=off   # not under test here; without it, a missing Semgrep would report BLOCKED
 PKG="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; W="$(mktemp -d)"; FAILED=0
 ok() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected '$2', got '$3'"; FAILED=1; fi; }
 new() { # new NAME DEPENDENCY(group:artifact:version) vulnerable|clean, for TOOL maven|gradle

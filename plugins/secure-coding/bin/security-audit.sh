@@ -5,7 +5,8 @@
 # Runs secret scanning (gitleaks), dependency audit (SCA) and SAST for every
 # ecosystem detected in the repository, and Trivy IaC checks when Terraform,
 # Dockerfiles, Kubernetes/Helm or CloudFormation are present, then writes a
-# concise markdown report.
+# concise markdown report. Semgrep covers every language and runs by default;
+# SECURE_CODING_SEMGREP=off turns it off, and the report then says so.
 #
 #   --scope full     whole repository (default; used by the /security-audit skill)
 #   --scope changed  uncommitted changes only (used by the Stop hook)
@@ -36,7 +37,7 @@ while [ $# -gt 0 ]; do
     --fast)    FAST=1; shift ;;
     --history) HISTORY=1; shift ;;
     --report)  REPORT="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 64 ;;
   esac
 done
@@ -91,11 +92,13 @@ read_targets() { # read_targets < lines -> fills the targets array (bash 3.2 has
 changed_match() { grep -E "$1" "$CHANGED" 2>/dev/null; }
 
 # --- Result bookkeeping ------------------------------------------------------
-TOOLS_ROWS=""; FINDING_ROWS=""; NOTES=""
+TOOLS_ROWS=""; TOOLS_RAN=""; FINDING_ROWS=""; NOTES=""
 SCA="PASS"; SECRETS="PASS"; SAST="PASS"; IAC=""; BLOCKED=0
+SAST_EXT=" "   # file extensions that a code scanner really scanned
 
 md() { printf '%s' "$1" | tr '\n\r' '  ' | sed 's/|/\\|/g' | cut -c1-260; }
-add_tool()    { TOOLS_ROWS+="| $(md "$1") | \`$(md "${2//$ROOT\//}")\` | $3 |"$'\n'; }
+add_tool()    { [[ "$3" == SKIPPED* || "$3" == UNAVAILABLE ]] || TOOLS_RAN+="$1"$'\n'
+                TOOLS_ROWS+="| $(md "$1") | \`$(md "${2//$ROOT\//}")\` | $3 |"$'\n'; }
 # Accepted-risk register: .security-exceptions.tsv at the repo root, one per line:
 #   <finding id>\t<expiry YYYY-MM-DD>\t<ticket / PVR ref>\t<reason>
 # A finding whose Issue text contains an unexpired id is listed as Accepted and
@@ -325,6 +328,7 @@ for d in $PY_DIRS; do
     cmd="$BD -r ${targets[*]} -ll -ii -x ./.venv,./node_modules,./build,./dist -f json -o $rep"
     $BD -r "${targets[@]}" -ll -ii -x ./.venv,./node_modules,./build,./dist -f json -o "$rep" >"$OUT/$tag-bandit.log" 2>&1; rc=$?
     if [ -s "$rep" ]; then
+      SAST_EXT+="py "
       n=$(jq '.results | length' "$rep")
       if [ "$n" -eq 0 ]; then add_tool bandit "$cmd" PASS
       else
@@ -466,6 +470,7 @@ for d in $NODE_DIRS; do
   cmd="$ESL --format json ${targets[*]}"
   (cd "$d" && $ESL --format json "${targets[@]}") >"$rep" 2>"$OUT/$tag-eslint.log"; rc=$?
   if jq -e 'type=="array"' "$rep" >/dev/null 2>&1; then
+    SAST_EXT+="js jsx ts tsx mjs cjs "
     if ! has_security_plugin "$d"; then
       add_tool eslint "$cmd" FINDINGS; CUR_CAT=SAST
       add_finding Medium eslint "$d" "-" "eslint-plugin-security is not enabled in the ESLint config" "Add the plugin's recommended config (templates/eslint.config.mjs)"
@@ -551,10 +556,11 @@ for d in $MVN_DIRS; do
   cmd="$MVN -B -q -fae compile com.github.spotbugs:spotbugs-maven-plugin:check -Dspotbugs.threshold=Medium"
   log="$OUT/$tag-spotbugs.log"
   (cd "$d" && $cmd) >"$log" 2>&1; rc=$?
-  if [ $rc -eq 0 ]; then add_tool "SpotBugs + FindSecBugs" "$cmd" PASS
+  if [ $rc -eq 0 ]; then SAST_EXT+="java "; add_tool "SpotBugs + FindSecBugs" "$cmd" PASS
   else
     add_tool "SpotBugs + FindSecBugs" "$cmd" FINDINGS; CUR_CAT=SAST
     if grep -qE '^\[ERROR\] (High|Medium): ' "$log"; then
+      SAST_EXT+="java "
       while IFS= read -r l; do # [ERROR] High: message [class] At File.java:[line N] RULE
         l="${l#\[ERROR\] }"; sev="${l%%:*}"; l="${l#*: }"; type="${l##* }"
         file="$(printf '%s' "$l" | sed -nE 's/.* (At|at|In) ([^: ]+\.[a-z]+).*/\2/p')"
@@ -581,9 +587,9 @@ for d in $GRADLE_DIRS; do
   dc_result "OWASP Dependency-Check" "$cmd" "$rc" "$tag-dc.log" ${targets[@]+"${targets[@]}"}
   cmd="$G -q --continue spotbugsMain"; log="$OUT/$tag-spotbugs.log"
   (cd "$d" && $cmd) >"$log" 2>&1; rc=$?
-  if [ $rc -eq 0 ]; then add_tool "SpotBugs + FindSecBugs" "$cmd" PASS
+  if [ $rc -eq 0 ]; then SAST_EXT+="java "; add_tool "SpotBugs + FindSecBugs" "$cmd" PASS
   elif grep -qE '^[HM] [A-Z] [A-Za-z0-9_]+: ' "$log"; then
-    add_tool "SpotBugs + FindSecBugs" "$cmd" FINDINGS; CUR_CAT=SAST
+    SAST_EXT+="java "; add_tool "SpotBugs + FindSecBugs" "$cmd" FINDINGS; CUR_CAT=SAST
     while IFS= read -r l; do
       sev=Medium; [ "${l%% *}" = H ] && sev=High
       file="$(printf '%s' "$l" | sed -nE 's/.* (At|at) ([^: ]+):\[lines? [0-9-]+\].*/\2/p')"
@@ -679,43 +685,103 @@ if [ -n "$IAC_FILES" ] && iac_in_scope; then
 fi
 
 # =============================================================================
-# 7. Optional: Semgrep (full scope only). Runs when semgrep is installed.
+# 7. Semgrep Community Edition - every language, every scope, on by default
 #    Rules: SEMGREP_RULES, comma-separated local files, folders or registry ids;
-#    default p/owasp-top-ten, which Semgrep downloads from semgrep.dev. Metrics
-#    are off. ERROR/WARNING results fail; INFO results are listed. An installed
-#    Semgrep that cannot run is BLOCKED (uninstall it, or fix SEMGREP_RULES).
+#    default p/owasp-top-ten and p/default, downloaded from semgrep.dev. Metrics
+#    are off. ERROR/WARNING results fail; INFO results are listed. Missing, or
+#    unable to run: BLOCKED. SECURE_CODING_SEMGREP=off turns it off (reported).
+#    Changed scope: only results that are not in the last commit already.
 # =============================================================================
 SEMGREP=""
-if [ "$SCOPE" = "full" ]; then
-  if ! have semgrep; then
-    NOTES+="- **Semgrep skipped** (optional): semgrep is not installed ($(install_hint semgrep))."$'\n'
-  else
-    SEMGREP="PASS"; rep=".security-audit/semgrep.json"
-    sg_cmd=(semgrep scan --metrics=off --disable-version-check --quiet --json --output "$rep")
-    IFS=',' read -r -a sg_rules <<< "${SEMGREP_RULES:-p/owasp-top-ten}"
-    for r in "${sg_rules[@]}"; do
-      r="$(printf '%s' "$r" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"; [ -n "$r" ] && sg_cmd+=(--config "$r")
-    done
-    sg_cmd+=(--exclude .security-audit .)
-    cmd="${sg_cmd[*]}"
-    "${sg_cmd[@]}" >"$OUT/semgrep.log" 2>&1; rc=$?
-    if [ $rc -gt 1 ] || ! jq -e '.results | type == "array"' "$rep" >/dev/null 2>&1; then
-      add_tool semgrep "$cmd" "ERROR (rc=$rc)"; mark SEMGREP UNAVAILABLE
-      NOTES+="- **semgrep error** (often: registry rules could not be downloaded; set SEMGREP_RULES to a local rules file): see .security-audit/semgrep.log"$'\n'
-    else
-      rows=$(jq -r '.results[]? | [({"CRITICAL":"critical","ERROR":"high","HIGH":"high","WARNING":"medium","MEDIUM":"medium"}[.extra.severity // ""] // "low"),
-                .path, ((.start.line // 0)|tostring), .check_id, ((.extra.message // "")|gsub("[\\n\\r\\t]+"; " "))] | @tsv' "$rep" 2>/dev/null)
-      if [ -z "$rows" ]; then add_tool semgrep "$cmd" PASS
-      else
-        add_tool semgrep "$cmd" FINDINGS
-        while IFS=$'\t' read -r sev f l id msg; do
-          if [ "$sev" = "low" ]; then CUR_CAT=""; else CUR_CAT=SEMGREP; fi
-          add_finding "$(cap "$sev")" semgrep "$f" "$l" "$id: $msg" "Fix, or justify with a nosemgrep comment and a [SECURITY-TRADEOFF] note"
-        done <<< "$rows"
-        CUR_CAT=""
-      fi
+CODE_EXT='py|js|jsx|ts|tsx|mjs|cjs|java|kt|scala|go|rb|php|cs|rs|c|h|cc|cpp|cxx|hpp|swift|ex|exs'
+if [ "$SCOPE" != "full" ]; then SCOPE_FILES="$(cat "$CHANGED")"
+elif [ "$IS_GIT" -eq 1 ]; then SCOPE_FILES="$(git -c core.quotePath=false ls-files --cached --others --exclude-standard)"
+else SCOPE_FILES="$(find . \( $PRUNE \) -prune -o -type f -print 2>/dev/null)"; fi
+SG_FILES="$(grep -iE "\.($CODE_EXT|kts|vue|html?|sh|ya?ml|tf)\$|(^|/)(Dockerfile|Containerfile)[^/]*\$" <<< "$SCOPE_FILES")"
+
+if [ -n "$SG_FILES" ] && [ "${SECURE_CODING_SEMGREP:-on}" = off ]; then
+  SEMGREP="OFF"
+  NOTES+="- **Semgrep is turned off** (SECURE_CODING_SEMGREP=off), so it scanned nothing."$'\n'
+elif [ -n "$SG_FILES" ] && ! have semgrep; then
+  SEMGREP="PASS"
+  unavailable SEMGREP semgrep "not on PATH. Install the free edition: $(install_hint semgrep). To work without it, the developer can set SECURE_CODING_SEMGREP=off."
+elif [ -n "$SG_FILES" ]; then
+  SEMGREP="PASS"; rep=".security-audit/semgrep.json"
+  [ "$PLATFORM" = windows ] && export PYTHONUTF8=1   # Semgrep on Windows needs it to read UTF-8 rules and source
+  sg_cmd=(semgrep scan --metrics=off --disable-version-check --quiet --json --output "$rep")
+  IFS=',' read -r -a sg_rules <<< "${SEMGREP_RULES:-p/owasp-top-ten,p/default}"
+  for r in "${sg_rules[@]}"; do
+    r="$(printf '%s' "$r" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"; [ -n "$r" ] && sg_cmd+=(--config "$r")
+  done
+  sg_cmd+=(--exclude .security-audit)
+  targets=(.); sg_base=()
+  if [ "$SCOPE" != "full" ]; then
+    # Files are named one by one: with a baseline and ".", Semgrep 1.190 scans nothing and still exits 0. Named files
+    # bypass .semgrepignore, so it is applied here.
+    if [ -f .semgrepignore ]; then
+      sg_skip="$(git -c core.quotePath=false -c core.excludesFile="$ROOT/.semgrepignore" check-ignore -v --no-index --stdin <<< "$SG_FILES" | sed -n 's/^[^	]*\.semgrepignore:[0-9]*:[^!][^	]*	//p')"
+      [ -n "$sg_skip" ] && SG_FILES="$(grep -vxF -- "$sg_skip" <<< "$SG_FILES")"
     fi
+    read_targets < <(sed 's#^#./#' <<< "$SG_FILES" | grep -v '^\./$')
+    # The baseline drops results that the last commit already had: those are for the full audit.
+    git rev-parse --verify -q HEAD >/dev/null && sg_base=(--baseline-commit HEAD)
+    [ "${#targets[@]}" -gt 300 ] && { targets=(.); sg_base=(); }   # keep the command line short, above all on Windows
   fi
+  sg_run() { # sg_run ARG... -> 0 when Semgrep gave a result; sets cmd and rc
+    rm -f "$rep"; cmd="${sg_cmd[*]} $*"
+    "${sg_cmd[@]}" "$@" >>"$OUT/semgrep.log" 2>&1; rc=$?
+    [ $rc -le 1 ] && jq -e '.results | type == "array"' "$rep" >/dev/null 2>&1
+  }
+  sg_ok=1
+  # If the comparison itself fails, scan the same files without it: more results, never fewer.
+  if [ "${#targets[@]}" -gt 0 ]; then
+    sg_run ${sg_base[@]+"${sg_base[@]}"} "${targets[@]}" || { [ "${#sg_base[@]}" -gt 0 ] && sg_run "${targets[@]}"; } || sg_ok=0
+  fi
+  if [ "${#targets[@]}" -eq 0 ]; then
+    SEMGREP=""; NOTES+="- **Semgrep had nothing to scan**: .semgrepignore covers every changed file."$'\n'
+  elif [ $sg_ok -eq 0 ]; then
+    add_tool semgrep "$cmd" "ERROR (rc=$rc)"; mark SEMGREP UNAVAILABLE
+    NOTES+="- **semgrep error** (often: the rules could not be downloaded from semgrep.dev; try again, or set SEMGREP_RULES to a local rules file)$( [ "$PLATFORM" = macos ] && [ "$(uname -m)" = x86_64 ] && echo ", or this version has no build for Intel Macs; install the last one that has: $(install_hint semgrep)"): see .security-audit/semgrep.log"$'\n'
+  else
+    # Extensions that Semgrep had rules for and scanned
+    SAST_EXT+="$(jq -r '.paths.scanned[]?' "$rep" | tr -d '\r' | sed -n 's/.*\.//p' | tr '[:upper:]' '[:lower:]' | sort -u | tr '\n' ' ') "
+    rows=$(jq -r '.results[]? | [({"CRITICAL":"critical","ERROR":"high","HIGH":"high","WARNING":"medium","MEDIUM":"medium"}[.extra.severity // ""] // "low"),
+              .path, ((.start.line // 0)|tostring), .check_id, ((.extra.message // "")|gsub("[\\n\\r\\t]+"; " "))] | @tsv' "$rep" 2>/dev/null)
+    kept=0
+    while IFS=$'\t' read -r sev f l id msg; do
+      [ -n "$sev" ] || continue
+      if [ "$SCOPE" != "full" ]; then
+        p="$f"; [ "$PLATFORM" = windows ] && p="$(slashes "$p")"
+        grep -qxF -- "${p#./}" "$CHANGED" || continue
+      fi
+      kept=1
+      if [ "$sev" = "low" ]; then CUR_CAT=""; else CUR_CAT=SEMGREP; fi
+      add_finding "$(cap "$sev")" semgrep "$f" "$l" "$id: $msg" "Fix it. If it is a false positive, say why; a nosemgrep comment with a [SECURITY-TRADEOFF] note needs the developer's agreement"
+    done <<< "$rows"
+    CUR_CAT=""
+    if [ $kept -eq 1 ]; then add_tool semgrep "$cmd" FINDINGS; else add_tool semgrep "$cmd" PASS; fi
+  fi
+fi
+
+# New inline suppressions, of any scanner: not a failure, but the developer should know that a finding was silenced.
+SUP_RE='nosem|#[[:space:]]*nosec|noqa|eslint-disable|SuppressFBWarnings'
+if [ "$SCOPE" != "full" ] && [ -n "$SG_FILES" ]; then
+  NOSEM=$( {
+    git rev-parse --verify -q HEAD >/dev/null && git -c core.quotePath=false diff --no-ext-diff --no-color -U0 HEAD -- | awk '
+      /^\+\+\+ /{f=substr($0,7); next} /^@@/{split($3,a,/[+,]/); n=a[2]+0; next} /^\+/{if ($0 ~ re) print f ":" n; n++}' re="$SUP_RE"
+    git -c core.quotePath=false ls-files -z --others --exclude-standard | xargs -0 grep -nIHE "$SUP_RE" /dev/null 2>/dev/null | cut -d: -f1,2
+  } | grep -iE "\.($CODE_EXT|kts|vue|html?|sh|ya?ml|tf):" | sort -u)
+  [ -n "$NOSEM" ] && NOTES+="- **New scanner suppressions for the developer to review** (nosemgrep, nosec, noqa and similar): $(printf '%s\n' "$NOSEM" | head -10 | paste -sd, - | sed 's/,/, /g')"$'\n'
+fi
+
+# Never report a clean SAST for code that no scanner looked at.
+UNSCANNED=""; SAST_NOTE=""
+for e in $(sed -nE "/\.gradle\.kts\$/d; s/.*\.($CODE_EXT)\$/\1/p" <<< "$SCOPE_FILES" | sort -u); do
+  case "$SAST_EXT" in *" $e "*) ;; *) UNSCANNED+="${UNSCANNED:+ }.$e" ;; esac
+done
+if [ -n "$UNSCANNED" ]; then
+  SAST_NOTE=" (not run: $UNSCANNED)"
+  NOTES+="- **WARNING: no scanner checked the code in these files**: $UNSCANNED. This report says nothing about their security."$'\n'
 fi
 
 # =============================================================================
@@ -789,9 +855,16 @@ fi
 # =============================================================================
 # Report
 # =============================================================================
-[ -n "$PY_DIRS$NODE_DIRS$MVN_DIRS$GRADLE_DIRS$OTHER_LOCKS" ] || NOTES+="- No Python, Node.js, Java or other lockfile-based project detected; no dependency audit or language SAST ran."$'\n'
+[ -n "$PY_DIRS$NODE_DIRS$MVN_DIRS$GRADLE_DIRS$OTHER_LOCKS" ] || NOTES+="- No Python, Node.js, Java or other lockfile-based project detected; no dependency audit or language-specific scanner ran."$'\n'
+# PASS only for a check that ran.
+ran() { grep -qE "$1" <<< "$TOOLS_RAN"; }
+[ "$SCA" = PASS ] && ! ran 'audit|Dependency-Check|trivy fs' && SCA="NOT RUN"
+if [ "$SAST" = PASS ] && ! ran 'bandit|ruff|eslint|SpotBugs'; then
+  if [ -n "${SAST_EXT// /}" ]; then SAST="SEMGREP ONLY"; else SAST="NOT RUN"; SAST_NOTE=""; fi
+fi
+SAST="$SAST$SAST_NOTE"
 OVERALL="PASS"
-for v in "$SCA" "$SECRETS" "$SAST" "$IAC" "$SEMGREP" "$SONAR"; do
+for v in "$SCA" "$SECRETS" "${SAST%% *}" "$IAC" "$SEMGREP" "$SONAR"; do
   [ "$v" = "FAIL" ] && OVERALL="FAIL"
 done
 [ "$BLOCKED" -eq 1 ] && OVERALL="BLOCKED"
@@ -829,7 +902,8 @@ done
   echo
   echo "## Final Status"
   case "$OVERALL" in
-    PASS)    echo "PASS: all required security checks passed." ;;
+    PASS)    if [ -n "$UNSCANNED" ]; then echo "PASS, except that no scanner checked the code in $UNSCANNED files (see notes)."
+             else echo "PASS: all required security checks passed."; fi ;;
     FAIL)    echo "FAIL: blocked by findings above. Fix or document each one before commit." ;;
     BLOCKED) echo "BLOCKED: a required tool could not run (see notes). The gate fails closed." ;;
   esac

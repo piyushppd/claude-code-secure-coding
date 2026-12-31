@@ -30,9 +30,10 @@ dependency lockfiles of other ecosystems (Go, Rust, .NET, Ruby, PHP, Dart, Swift
 
 Exit code 0 = PASS, 1 = FAIL (findings), 2 = BLOCKED (a required tool is unavailable).
 
-**Optional Semgrep step.** When `semgrep` is installed, the script also runs it (rules from `SEMGREP_RULES`, default
-`p/owasp-top-ten`, metrics off). ERROR and WARNING results fail; INFO results are listed. If it is not installed, the
-report notes that it was skipped; that is not a failure.
+**Semgrep** (free Community Edition) runs on every language by default (rules from `SEMGREP_RULES`, default
+`p/owasp-top-ten,p/default`, metrics off). ERROR and WARNING results fail; INFO results are listed. If it is missing or cannot
+download its rules, the audit is BLOCKED. A developer can turn it off with `SECURE_CODING_SEMGREP=off`; never set that
+yourself. The report then shows `Semgrep | OFF`, and `NOT RUN` for languages that nothing scanned: repeat both in chat.
 
 **Optional SonarQube step.** When a SonarQube server answers at `SONAR_HOST_URL` (default `http://localhost:9000`) and
 `SONAR_TOKEN` is set, the script also runs `sonar-scanner`, lists bugs, vulnerabilities and security hotspots, and counts
@@ -59,7 +60,8 @@ the policy in the secure coding standards (section 2, loaded at session start):
   rotation downstream, or it needs the PVR or compliance workflow.
 
 Never suppress a finding to make the gate pass. Inline suppressions (`# nosec B…`, `# noqa: S…`, `eslint-disable-next-line security/…`, `# nosemgrep: …`)
-are only for confirmed false positives and need a `[SECURITY-TRADEOFF]` comment. Do not edit `.gitleaksignore`,
+are only for confirmed false positives and need a `[SECURITY-TRADEOFF]` comment. Add a `nosemgrep` only after the
+developer agrees. Do not edit `.gitleaksignore`,
 `.gitleaks.toml`, `.semgrepignore`, `.trivyignore` or `.security-exceptions.tsv`; a human reviewer approves exceptions.
 
 ### Optional: AI triage of the findings
@@ -103,8 +105,7 @@ prose and no copy of the chat.
 - List `uncertain` triage findings on their own, with what each one needs; do not fold them into the other groups.
 - Otherwise list, in a short table: what you fixed, what is documented and needs a human (rotation, PVR, architecture
   decision, exception approval), and what still blocks the commit.
-- If a semantic issue needs deeper analysis (complex input-to-sink data flows) and Semgrep is not installed, suggest
-  installing it so the full audit includes it (see the README), optionally followed by AI triage (above).
+- If the report says that no scanner checked some files, say so, even when the result is PASS.
 
 Remember that this audit is the developer-side layer only. SonarQube, Trivy in CodeBuild, Dependabot, GitHub secret
 scanning and VA/DAST still run in the pipeline.

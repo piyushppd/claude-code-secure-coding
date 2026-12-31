@@ -8,13 +8,13 @@ repos:
     hooks:
       - id: gitleaks
 
-  # Multi-language SAST on the staged files. p/owasp-top-ten is downloaded from the Semgrep registry;
-  # offline, replace it with a path to a reviewed local rules file. Metrics are off.
+  # Multi-language SAST on the staged files, with the same rules as the plugin. They are downloaded from the Semgrep registry;
+  # offline, replace them with a path to a reviewed local rules file. Metrics are off.
   - repo: https://github.com/semgrep/semgrep
     rev: v1.190.0
     hooks:
       - id: semgrep
-        args: ["--config", "p/owasp-top-ten", "--error", "--metrics=off", "--disable-version-check", "--quiet", "--skip-unknown-extensions"]
+        args: ["--config", "p/owasp-top-ten", "--config", "p/default", "--error", "--metrics=off", "--disable-version-check", "--quiet", "--skip-unknown-extensions"]
 
   # Python SAST (Python repositories only; delete otherwise). Medium severity and confidence and above,
   # the same threshold as the plugin's gate.

@@ -1,20 +1,20 @@
 # Secure coding standards (organisation policy)
 
-Apply these rules to every coding task (loaded by the secure-coding plugin). They are the developer-side layer of the
-secure SDLC (OWASP Top 10, CWE Top 25, OWASP LLM Top 10, NIST SSDF) and complement, never replace, pipeline scanners,
-DAST and security review. Write code that is secure by default and by design.
+Apply these rules to every coding task. They follow OWASP Top 10, CWE Top 25, OWASP LLM Top 10 and NIST SSDF;
+pipeline scanners, DAST and security review still follow. Write code that is secure by design.
 
 ## 1. Definition of Done
 
 A coding task is complete only when the security gate passes or every remaining finding is documented.
 
-- A **Stop hook** scans your uncommitted changes when you finish; fix what it reports before you finish.
+- A **Stop hook** scans your uncommitted changes when you finish (Semgrep and others): do not run them yourself. Fix what it reports at its cause;
+  it scans again, up to 3 rounds. Add `nosemgrep` only if the developer agrees; otherwise explain the finding.
 - A **commit gate** re-runs the scan (including Java builds) before any `git commit` and denies it on findings.
-- For a full audit and `SECURITY_AUDIT_REPORT.md`, run the `/secure-coding:security-audit` skill. Run it before opening a pull request
-  and whenever you add or upgrade dependencies.
+- Run the `/secure-coding:security-audit` skill (full audit, `SECURITY_AUDIT_REPORT.md`) before opening a pull request and
+  after adding or upgrading dependencies.
 - Never work around the gate: no `--no-verify`, no `--exit-zero`, no `|| true` on scanners, no editing scanner
   configuration, `.gitleaksignore` or `.security-exceptions.tsv`. Exceptions are approved by a human reviewer.
-- If a required tool cannot run, say so explicitly and why before presenting code. Never skip a check silently.
+- If a required tool cannot run, say so and why before presenting code. Never skip a check silently.
 
 ## 2. Dependency and secret findings
 
@@ -117,8 +117,8 @@ Created       : [YYYY-MM-DD]
 - **Python: use uv for everything.** `uv venv .venv` (only if `.venv/` is missing), `uv add` / `uv pip install`,
   `uv run <tool>`. Never `python -m venv`, bare `pip install`, `pip install --user`, or global installs.
 - Reuse existing environments (`.venv/`, `node_modules/`, build caches) unless broken or the user asks.
-- Do not install system tools (no `sudo`, `brew`, `curl | sh`). The developer installs scanners (see the guide).
-  If one is missing, report it as unavailable and stop; do not find another way to install it.
+- Do not install system tools (no `sudo`, `brew`, `curl | sh`). If a scanner is missing, say so and stop: the developer
+  installs it.
 - Never deploy, apply Terraform, publish packages or force-push. Those go through the pipeline with human approval.
 
 ## 7. Escalate, do not decide
