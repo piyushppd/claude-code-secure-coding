@@ -1,5 +1,7 @@
-# Scripts must keep LF endings or bash cannot run them. The standards are read into Claude's context as they are.
-*.sh text eol=lf
-*.py text eol=lf
-*.jq text eol=lf
-plugins/**/*.md text eol=lf
+# Never convert line endings: bash cannot run scripts with CRLF, and git on Windows would otherwise add it at checkout.
+# "-text" and not "eol=lf", because Anthropic's plugin directory stops on attributes that rewrite file contents.
+# CI checks that these files are committed with LF.
+*.sh -text
+*.py -text
+*.jq -text
+plugins/**/*.md -text

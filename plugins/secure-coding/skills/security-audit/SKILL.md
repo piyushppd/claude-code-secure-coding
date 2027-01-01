@@ -72,15 +72,15 @@ into one SARIF file, then triage it:
 
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/../../triage/sarif_normalize.py" --audit-dir .security-audit -o .security-audit/findings.sarif
-uv run "${CLAUDE_SKILL_DIR}/../../triage/ai_triage.py" .security-audit/findings.sarif --backend claude-cli \
+python3 "${CLAUDE_SKILL_DIR}/../../triage/ai_triage.py" .security-audit/findings.sarif --backend claude-cli \
   -o .security-audit/triaged.sarif --summary .security-audit/ai-triage.md --cache .security-audit/ai-triage-cache.jsonl
 ```
 
 This covers the audit's gitleaks, Semgrep and SonarQube findings; do not run Semgrep again for it. SARIF files from
 other tools are picked up when they are in `.security-audit/`.
 
-Use `--backend api` when an Anthropic API key is set
-instead of a Claude Code sign-in. Treat the triage as advice: an AI "false positive" is a suppression `underReview`,
+When an Anthropic API key is set instead of a Claude Code sign-in, use `--backend api`. That backend needs a Python
+that has the `anthropic` package: if it is missing, tell the user and do not install it yourself. Treat the triage as advice: an AI "false positive" is a suppression `underReview`,
 never a reason to skip a fix or to edit the exceptions files, and it does not change PASS or FAIL. Use it to order
 the work: fix the `true_positive` findings first (step 3), document each `false_positive` with the
 triage rationale in the **Recommended Fix** column for a reviewer to accept, then re-run the audit (step 4) to confirm.

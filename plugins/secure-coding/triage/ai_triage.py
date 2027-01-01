@@ -5,7 +5,7 @@
 # ///
 """AI triage for SARIF findings: Claude marks each finding true positive, false positive or uncertain.
 
-  uv run ai_triage.py findings.sarif --src-root . -o triaged.sarif --summary triage.md
+  python3 ai_triage.py findings.sarif --src-root . -o triaged.sarif --summary triage.md
 
 The output is the same SARIF with, on every result:
   * properties.aiTriage = {verdict, confidence, rationale, needs, model}
@@ -15,7 +15,7 @@ The output is the same SARIF with, on every result:
     findings are listed first in the summary for human review and are never dismissed.
 
 Backends
-  api         Anthropic API through the official SDK (ANTHROPIC_API_KEY or `ant auth login`).
+  api         Anthropic API through the official SDK, the `anthropic` package (ANTHROPIC_API_KEY or `ant auth login`).
   claude-cli  `claude -p` with your Claude Code sign-in; no API key, no tools, hooks off.
 
 What is sent: the rule, its message and numbered source lines around the finding (the whole file when it is

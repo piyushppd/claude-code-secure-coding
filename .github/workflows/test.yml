@@ -30,6 +30,9 @@ jobs:
                    plugins/secure-coding/.claude-plugin/plugin.json plugins/secure-coding/hooks/hooks.json; do
             jq -e . "$f" > /dev/null || { echo "invalid JSON: $f"; exit 1; }
           done
+          if git ls-files --eol -- '*.sh' '*.py' '*.jq' 'plugins/**/*.md' | grep -E '^i/(crlf|mixed)'; then
+            echo "commit these files with LF line endings"; exit 1
+          fi
       - if: runner.os == 'macOS'
         run: BASH_UNDER_TEST=/bin/bash /bin/bash tests/run-tests.sh
       - if: runner.os != 'macOS'
@@ -45,5 +48,6 @@ jobs:
         with:
           persist-credentials: false
       - run: npm install --global @anthropic-ai/claude-code@2.1.351
-      - run: claude plugin validate --strict plugins/secure-coding
+      # Also the plugin directory checks that this command can make (README, licence, icon).
+      - run: claude plugin validate --profile directory --strict plugins/secure-coding
       - run: claude plugin validate --strict .
