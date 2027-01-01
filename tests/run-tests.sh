@@ -90,12 +90,12 @@ stub uv 'exit 1'
 stub pip-audit 'while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done; echo "{\"dependencies\":[{\"name\":\"requests\",\"version\":\"2.19.0\",\"vulns\":[{\"id\":\"PYSEC-2018-28\",\"fix_versions\":[\"2.20.0\"]}]}]}" > "$out"; exit 1'
 stub bandit 'while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done; echo "{\"results\":[{\"issue_severity\":\"HIGH\",\"filename\":\"./app.py\",\"line_number\":1,\"test_id\":\"B602\",\"issue_text\":\"shell\"}]}" > "$out"; exit 1'
 stub ruff 'echo "[]"'
-audit changed; ok "findings fail (changed)" 1 "$RC"; has "pip-audit finding" 'PYSEC-2018-28' "$REP"; has "bandit severity capitalised" '\| High \| bandit' "$REP"
+audit changed; ok "findings fail (changed)" 1 "$RC"; has "pip-audit finding" 'PYSEC-2018-28' "$REP"; has "bandit severity capitalised" '\| High \| .* \| bandit \|$' "$REP"
 audit full; ok "findings fail (full)" 1 "$RC"
-printf 'PYSEC-2018-28\t2999-01-01\tPVR-1\tok\n' > .security-exceptions.tsv; audit full; has "exception accepted" 'Accepted \| pip-audit' "$REP"
+printf 'PYSEC-2018-28\t2999-01-01\tRISK-1\tok\n' > .security-exceptions.tsv; audit full; has "exception accepted" '^\| Accepted \| - \| .*Risk accepted: RISK-1 until 2999-01-01 \| pip-audit \|' "$REP"
 
 stub bandit 'while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done; echo "{\"results\":[{\"issue_severity\":\"HIGH\",\"filename\":\".\\\\src\\\\app.py\",\"line_number\":1,\"test_id\":\"B602\",\"issue_text\":\"shell\"}]}" > "$out"; exit 1'
-OSTYPE=msys audit full; has "Windows: scanner paths are written with forward slashes" '\| bandit \| src/app.py \|' "$REP"
+OSTYPE=msys audit full; has "Windows: scanner paths are written with forward slashes" '\| src/app.py:[0-9]+ \| .*\| bandit \|' "$REP"
 
 echo "# tools installed with uv tool install"
 # Apps launched from the Dock do not inherit the shell PATH, so the gate itself must look in ~/.local/bin.
@@ -121,7 +121,7 @@ Y4_BAD='{"value":"minimist","children":{"ID":1,"URL":"https://github.com/advisor
 Y4_DEP='{"value":"mkdirp","children":{"ID":"mkdirp (deprecation)","Severity":"moderate"}}'
 node_case() { # node_case NAME LOCKFILE TOOL STUB EXPECT_STATUS
   new_repo "node-$1"; echo '{"name":"x"}' > package.json; touch "$2"; stub "$3" "$4"
-  audit full; has "$1: dependency audit $5" "Dependency Audit \\| $5" "$REP"
+  audit full; has "$1: dependency audit $5" "Third-party packages \\| $5" "$REP"
 }
 yarn1() { echo 'if [ "$1" = --version ]; then echo 1.22.22; exit; fi; [ "$1" = audit ] || { echo "Command npm not found"; exit 1; }; '"$1"; }
 yarn4() { echo 'if [ "$1" = --version ]; then echo 4.19.0; exit; fi; case "$*" in *--all*--recursive*) ;; *) exit 0;; esac; '"$1"; }
@@ -138,7 +138,7 @@ node_case yarn4-registry-down yarn.lock yarn "$(yarn4 'echo "Internal Error"; ex
 node_case npm-registry-down package-lock.json npm 'echo "{\"error\":{}}"; exit 1' UNAVAILABLE
 new_repo ws; mkdir -p packages/a; echo '{"name":"r"}' > package.json; echo '{"name":"a"}' > packages/a/package.json; touch pnpm-lock.yaml
 stub pnpm "echo '{\"advisories\":{}}'"; audit full
-has "workspace: one audit, no false 'no lockfile'" 'Dependency Audit \| PASS' "$REP"; ok "workspace audited once" 1 "$(grep -c '| pnpm audit |' "$REP")"
+has "workspace: one audit, no false 'no lockfile'" 'Third-party packages \| PASS' "$REP"; ok "workspace audited once" 1 "$(grep -c '^- pnpm audit, ' "$REP")"
 
 echo "# java"
 DC_VULN='{"dependencies":[{"fileName":"log4j-core-2.14.1.jar","vulnerabilities":[{"name":"CVE-2021-44228","severity":"CRITICAL"},{"name":"CVE-2020-9488","severity":"LOW"}]}]}'
@@ -150,15 +150,15 @@ MVN_BUG='[ERROR] High: demo.App passes a nonconstant String to an execute method
 GR_BUG='M S SECCI: This usage of Runtime.exec can be vulnerable to Command Injection  At App.java:[line 7]'
 new_repo mvn; mkdir -p mod; echo '<project><modules><module>mod</module></modules></project>' > pom.xml; echo '<project/>' > mod/pom.xml
 java_stub mvn mod/target "$DC_VULN" 1 "$MVN_BUG" 1; audit full
-ok "maven findings fail" 1 "$RC"; has "maven: module CVE listed" '\| Critical \| OWASP DC \| log4j-core-2.14.1.jar .*CVE-2021-44228' "$REP"
-has "maven: SpotBugs file, line and rule" '\| High \| spotbugs \| App.java \| 5 \| SQL_NONCONSTANT' "$REP"
-ok "maven: module scanned once, by the parent" 1 "$(grep -c '| OWASP Dependency-Check |' "$REP")"
+ok "maven findings fail" 1 "$RC"; has "maven: module CVE listed" '\| Critical \| .*\| log4j-core-2.14.1.jar \| CVE-2021-44228 \|.*\| OWASP DC \|' "$REP"
+has "maven: SpotBugs file, line and rule" '\| High \| .*\| App.java:5 \| SQL_NONCONSTANT.*\| spotbugs \|' "$REP"
+ok "maven: module scanned once, by the parent" 1 "$(grep -c '^- OWASP Dependency-Check, ' "$REP")"
 java_stub mvn target "" 1 "" 0; audit full; ok "maven: NVD failure is BLOCKED, stale report ignored" 2 "$RC"
 java_stub mvn target "$DC_CLEAN" 1 "" 0; audit full; ok "maven: failure without findings is BLOCKED" 2 "$RC"
 java_stub mvn target "$DC_CLEAN" 0 "" 0; audit full; ok "maven: clean passes" 0 "$RC"
 new_repo gradle; touch build.gradle.kts
 java_stub gradle build/reports/dependency-check "$DC_VULN" 1 "$GR_BUG" 1; audit full
-ok "gradle findings fail" 1 "$RC"; has "gradle: CVE listed" 'CVE-2021-44228' "$REP"; has "gradle: SpotBugs finding listed" '\| Medium \| spotbugs \| App.java \| 7 \| SECCI' "$REP"
+ok "gradle findings fail" 1 "$RC"; has "gradle: CVE listed" 'CVE-2021-44228' "$REP"; has "gradle: SpotBugs finding listed" '\| Medium \| .*\| App.java:7 \| SECCI.*\| spotbugs \|' "$REP"
 java_stub gradle build/reports/dependency-check "" 1 "Task not found" 1; audit full; ok "gradle: missing plugin is BLOCKED" 2 "$RC"
 java_stub gradle build/reports/dependency-check "$DC_CLEAN" 0 "" 0; audit full; ok "gradle: clean passes" 0 "$RC"
 
@@ -177,14 +177,14 @@ TV_BAD='{"Results":[{"Target":"Dockerfile","Class":"config","Type":"dockerfile",
 tv() { echo "$2" > "$TV_DIR/$1.json"; echo "$3" > "$TV_DIR/$1.rc"; } # tv MODE JSON RC
 new_repo iac; printf 'FROM ubuntu:24.04\n' > Dockerfile; git add -A; git commit -qm docker
 SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "iac: Dockerfile without trivy is BLOCKED" 2 "$RC"
-has "iac: summary row" '\| IaC \| UNAVAILABLE \|' "$REP"; has "iac: install hint" '(brew install trivy|winget install AquaSecurity.Trivy)' "$REP"
-tv config "$TV_CLEAN" 0; audit full; ok "iac: clean passes" 0 "$RC"; has "iac: pass row" '\| IaC \| PASS \|' "$REP"
+has "iac: summary row" '\| Infrastructure files \| UNAVAILABLE \|' "$REP"; has "iac: install hint" '(brew install trivy|winget install AquaSecurity.Trivy)' "$REP"
+tv config "$TV_CLEAN" 0; audit full; ok "iac: clean passes" 0 "$RC"; has "iac: pass row" '\| Infrastructure files \| PASS \|' "$REP"
 has "iac: no telemetry or version check" 'disable-telemetry' "$TV_DIR/argv"
 has "iac: repo trivy.yaml and .trivyignore are not used" '--config .security-audit/trivy.yaml --ignorefile .security-audit/trivyignore' "$TV_DIR/argv"
 tv config "$TV_BAD" 1; audit full; ok "iac: misconfigurations fail" 1 "$RC"
-has "iac: Dockerfile finding" '\| High \| trivy \| Dockerfile \| - \| DS-0002' "$REP"; has "iac: Kubernetes finding" '\| Medium \| trivy \| k8s/web.yaml \| 9 \| KSV-0012' "$REP"
-printf 'DS-0002\t2999-01-01\tPVR-2\tok\nKSV-0012\t2999-01-01\tPVR-2\tok\n' > .security-exceptions.tsv
-audit full; ok "iac: accepted risks pass" 0 "$RC"; has "iac: accepted row" 'Accepted \| trivy' "$REP"; rm .security-exceptions.tsv
+has "iac: Dockerfile finding" '\| High \| .*\| Dockerfile \| DS-0002.*\| trivy \|' "$REP"; has "iac: Kubernetes finding" '\| Medium \| .*\| k8s/web.yaml:9 \| KSV-0012.*\| trivy \|' "$REP"
+printf 'DS-0002\t2999-01-01\tRISK-2\tok\nKSV-0012\t2999-01-01\tRISK-2\tok\n' > .security-exceptions.tsv
+audit full; ok "iac: accepted risks pass" 0 "$RC"; has "iac: accepted row" '^\| Accepted \| - \| .*\| trivy \|' "$REP"; rm .security-exceptions.tsv
 rm -f "$TV_DIR/config.json"; echo 1 > "$TV_DIR/config.rc"; audit full; ok "iac: trivy error is BLOCKED" 2 "$RC"
 echo x >> README.md; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "iac: not run when no IaC file changed" 0 "$RC"
 echo '# x' >> Dockerfile; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "iac: runs when a Dockerfile changed" 2 "$RC"
@@ -202,11 +202,11 @@ FS_NPM_ONLY='{"Results":[{"Target":"package-lock.json","Class":"lang-pkgs","Type
 new_repo golang; printf 'module x\n\ngo 1.22\n' > go.mod; git add -A; git commit -qm go
 SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "go: lockfile without trivy is BLOCKED" 2 "$RC"; has "go: names trivy fs" 'trivy fs unavailable' "$REP"
 tv fs "$FS_BAD" 0; audit full; ok "go: vulnerable module fails" 1 "$RC"
-has "go: one row per package, highest severity" '\| Critical \| trivy \| go.mod \| - \| golang.org/x/net v0.1.0: CVE-2023-39325 GO-2024-2687' "$REP"
+has "go: one row per package, highest severity" '\| Critical \| .*\| go.mod \| golang.org/x/net v0.1.0: CVE-2023-39325 GO-2024-2687.*\| trivy \|' "$REP"
 has "go: highest fixed version" 'Upgrade to 0.23.0 or later' "$REP"
 ok "go: npm results are left to npm audit" 0 "$(grep -c GHSA-npm-only "$REP")"
-printf 'CVE-2023-39325\t2999-01-01\tPVR-3\tok\n' > .security-exceptions.tsv; audit full; ok "go: every advisory must be accepted" 1 "$RC"
-printf 'CVE-2023-39325\t2999-01-01\tPVR-3\tok\nGO-2024-2687\t2999-01-01\tPVR-3\tok\n' > .security-exceptions.tsv; audit full; ok "go: all accepted passes" 0 "$RC"; rm .security-exceptions.tsv
+printf 'CVE-2023-39325\t2999-01-01\tRISK-3\tok\n' > .security-exceptions.tsv; audit full; ok "go: every advisory must be accepted" 1 "$RC"
+printf 'CVE-2023-39325\t2999-01-01\tRISK-3\tok\nGO-2024-2687\t2999-01-01\tRISK-3\tok\n' > .security-exceptions.tsv; audit full; ok "go: all accepted passes" 0 "$RC"; rm .security-exceptions.tsv
 tv fs "$FS_NPM_ONLY" 0; audit full; ok "go: clean passes" 0 "$RC"
 rm -f "$TV_DIR/fs.json"; echo 1 > "$TV_DIR/fs.rc"; audit full; ok "go: trivy error is BLOCKED" 2 "$RC"
 echo x >> README.md; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "go: not run when no lockfile changed" 0 "$RC"
@@ -225,13 +225,20 @@ rm "$STUB/pip-audit" "$STUB/bandit" "$STUB/ruff"
 echo "# fix-by dates"
 day() { jq -nr --arg n "$1" 'now + ($n | tonumber) * 86400 | strftime("%Y-%m-%d")' | tr -d '\r'; }   # day OFFSET
 new_repo dates; echo PLANTED_SECRET > s.txt; echo "$SG_BAD_DATES" > "$SG_DIR/out.json"; echo 'x=1' > app.py
-audit full; has "dates: default days" "\\| semgrep \\| app.py .*\\| $(day 0) \\| $(day 30) \\|\$" "$REP"; has "dates: secret" "\\| gitleaks \\| s.txt .*\\| $(day 0) \\| $(day 1) \\|\$" "$REP"
+audit full; has "dates: default days" "^\\| High \\| $(day 30) \\| app.py:3 .*\\| semgrep \\| $(day 0) \\|\$" "$REP"; has "dates: secret" "^\\| High \\| $(day 1) \\| s.txt:1 .*\\| gitleaks \\| $(day 0) \\|\$" "$REP"
 has "dates: defaults are marked" 'Plugin defaults, not the values of your agency, for: critical, high, medium, low, secret' "$REP"
-sed "s/| $(day 0) | $(day 30) |/| $(day -40) | x |/; s/| 3 | a.b/| 9 | a.b/" "$REP" > "$T/r"; cp "$T/r" "$REP"
-SECURE_CODING_FIX_DAYS='high=30, secret=0' audit full; has "dates: Found is kept when the line moves, and late is marked" "\\| $(day -40) \\| $(day -10) OVERDUE \\|\$" "$REP"; has "dates: overdue is noted" 'OVERDUE: 1 finding' "$REP"
+sed "/app.py/{s/| $(day 30) |/| x |/;s/| $(day 0) |/| $(day -40) |/;s/app.py:3/app.py:9/;}" "$REP" > "$T/r"; cp "$T/r" "$REP"
+SECURE_CODING_FIX_DAYS='high=30, secret=0' audit full; has "dates: First seen is kept when the line moves, and late is marked" "^\\| High \\| $(day -10) OVERDUE \\| app.py:3 .*\\| $(day -40) \\|\$" "$REP"; has "dates: overdue is noted" 'OVERDUE: 1 finding' "$REP"
 has "dates: only the missing values are defaults" 'agency, for: critical, medium, low\.' "$REP"
-SECURE_CODING_FIX_DAYS='high=60,x' audit full; has "dates: new days apply to the old date" "\\| $(day -40) \\| $(day 20) \\|\$" "$REP"
-sed "s/| $(day -40) |/| $(day 400) |/" "$REP" > "$T/r"; cp "$T/r" "$REP"; audit full; has "dates: a date in the future is ignored" "\\| semgrep .*\\| $(day 0) \\| $(day 30) \\|\$" "$REP"
+SECURE_CODING_FIX_DAYS='high=60,x' audit full; has "dates: new days apply to the old date" "\\| $(day 20) \\| app.py:3 .*\\| $(day -40) \\|\$" "$REP"
+sed "s/| $(day -40) |/| $(day 400) |/" "$REP" > "$T/r"; cp "$T/r" "$REP"; audit full; has "dates: a date in the future is ignored" "\\| $(day 30) \\| app.py:3 .*\\| semgrep \\| $(day 0) \\|\$" "$REP"
+# The report had another name and layout before 2.0.0; its dates carry over once.
+rm -f "$REP"; printf '%s\n' '| Severity | Tool | File | Line | Issue | Recommended Fix | Found | Fix by |' "| High | semgrep | app.py | 9 | $(jq -r '.results[0]|"\(.check_id): \(.extra.message | gsub("[|]"; "\\|"))"' "$SG_DIR/out.json") | x | $(day -5) | $(day 25) |" > SECURITY_AUDIT_REPORT.md
+CLAUDE_PROJECT_DIR="$R" "$BASH_UNDER_TEST" "$BIN/security-audit.sh" >/dev/null 2>&1; has "dates: carried over from the old report" "\\| $(day 25) \\| app.py:3 .*\\| $(day -5) \\|\$" SECURITY_FINDINGS.md; has "dates: and the old file is explained" 'replaces SECURITY_AUDIT_REPORT.md' SECURITY_FINDINGS.md
+has "report: counts" '^2 open, 0 accepted\. Scanned: full' SECURITY_FINDINGS.md
+rm SECURITY_AUDIT_REPORT.md SECURITY_FINDINGS.md
+jq -c '.results = [(.results[0] | .extra.severity = "INFO"), .results[0]]' <<< "$SG_BAD_DATES" > "$SG_DIR/out.json"; audit full
+ok "report: most serious first" "High High Low" "$(sed -nE 's/^\| (High|Medium|Low) \|.*/\1/p' "$REP" | paste -sd' ' -)"; echo "$SG_BAD_DATES" > "$SG_DIR/out.json"
 audit changed; ok "dates: not in the gate report" 0 "$(grep -c 'Fix by' "$REP")"
 rm "$SG_DIR/out.json"
 
@@ -241,17 +248,17 @@ SG_INFO='{"results":[{"check_id":"generic.info","path":"app.py","start":{"line":
 new_repo sg; echo 'x=1' > app.py
 SECURITY_AUDIT_HIDE_TOOLS=semgrep audit full; ok "semgrep: not installed is BLOCKED" 2 "$RC"; has "semgrep: install command given" 'uv tool install (--force )?semgrep' "$REP"
 stub uname 'echo x86_64'; ok "semgrep: Intel Mac gets the last version built for it" "uv tool install --force semgrep==1.182.1" "$(OSTYPE=darwin25; . "$BIN/platform.sh"; install_hint semgrep)"; rm "$STUB/uname"
-SECURE_CODING_SEMGREP=off audit full; ok "semgrep: turned off does not block" 0 "$RC"; has "semgrep: report says it is off" '\| Semgrep \| OFF \|' "$REP"
-has "semgrep: off, and nothing else scanned the code" '\| SAST \| NOT RUN \|' "$REP"; has "semgrep: off, warning names the language" 'no scanner checked.*\.py' "$REP"
-: > "$SG_DIR/argv"; audit full; ok "semgrep: no results passes" 0 "$RC"; has "report: no dependency audit is not a PASS" 'Dependency Audit \| NOT RUN' "$REP"; has "semgrep: summary row" '\| Semgrep \| PASS \|' "$REP"
+SECURE_CODING_SEMGREP=off audit full; ok "semgrep: turned off does not block" 0 "$RC"; has "semgrep: report says it is off" '\(Semgrep\) \| OFF \|' "$REP"
+has "semgrep: off, and nothing else scanned the code" 'language scanners \| NOT RUN \|' "$REP"; has "semgrep: off, warning names the language" 'no scanner checked.*\.py' "$REP"
+: > "$SG_DIR/argv"; audit full; ok "semgrep: no results passes" 0 "$RC"; has "report: no dependency audit is not a PASS" 'Third-party packages \| NOT RUN' "$REP"; has "semgrep: summary row" '\(Semgrep\) \| PASS \|' "$REP"
 has "semgrep: metrics off" '--metrics=off' "$SG_DIR/argv"; has "semgrep: default rules" '--config p/owasp-top-ten --config p/default' "$SG_DIR/argv"
 : > "$SG_DIR/argv"; SEMGREP_RULES='rules/local.yml, p/secrets' audit full
 has "semgrep: SEMGREP_RULES used" '--config rules/local.yml --config p/secrets' "$SG_DIR/argv"
 echo "$SG_BAD" > "$SG_DIR/out.json"; audit full; ok "semgrep: ERROR result fails" 1 "$RC"
-has "semgrep: finding row, message on one line" '\| High \| semgrep \| app.py \| 3 \| python.lang.security.audit.subprocess-shell-true: shell=True is dangerous' "$REP"
+has "semgrep: finding row, message on one line" '\| High \| .*\| app.py:3 \| python.lang.security.audit.subprocess-shell-true: shell=True is dangerous' "$REP"
 python3 "$BIN/../triage/sarif_normalize.py" --audit-dir .security-audit -o "$T/findings.sarif" 2>/dev/null
 ok "semgrep: audit findings reach AI triage" "Semgrep app.py 3" "$(jq -r '.runs[]|select((.results|length)>0)|"\(.tool.driver.name) \(.results[0].locations[0].physicalLocation|"\(.artifactLocation.uri) \(.region.startLine)")"' "$T/findings.sarif")"
-echo "$SG_INFO" > "$SG_DIR/out.json"; audit full; ok "semgrep: INFO is listed, not failed" 0 "$RC"; has "semgrep: INFO row" '\| Low \| semgrep' "$REP"
+echo "$SG_INFO" > "$SG_DIR/out.json"; audit full; ok "semgrep: INFO is listed, not failed" 0 "$RC"; has "semgrep: INFO row" '^\| Low \| .*\| semgrep \|' "$REP"
 rm "$SG_DIR/out.json"; echo 7 > "$SG_DIR/rc"; audit full; ok "semgrep: error is BLOCKED" 2 "$RC"
 rm "$SG_DIR/rc"; : > "$SG_DIR/argv"; git add app.py; git commit -qm x; echo hi >> README.md; audit changed
 ok "semgrep: not run when no code changed" 0 "$(wc -l < "$SG_DIR/argv" | tr -d ' ')"
@@ -261,7 +268,7 @@ has "semgrep: changed files only, new results only" '--baseline-commit HEAD \./a
 echo "$SG_BAD" > "$SG_DIR/out.json"; audit changed; ok "semgrep: finding fails (changed)" 1 "$RC"
 sed 's/app.py/other.py/' <<< "$SG_BAD" > "$SG_DIR/out.json"; audit changed; ok "semgrep: result in an unchanged file is left out" 0 "$RC"
 rm "$SG_DIR/out.json"; : > "$SG_DIR/argv"; echo 'a b/' > .semgrepignore; audit changed; ok "semgrep: .semgrepignore applies to changed files" 0 "$(grep -c new.go "$SG_DIR/argv")"; rm .semgrepignore
-echo '{"results":[],"errors":[],"paths":{"scanned":["app.py"]}}' > "$SG_DIR/out.json"; audit full; has "semgrep: a language without rules is not reported as clean" 'SAST \| SEMGREP ONLY \(not run: \.go\)' "$REP"
+echo '{"results":[],"errors":[],"paths":{"scanned":["app.py"]}}' > "$SG_DIR/out.json"; audit full; has "semgrep: a language without rules is not reported as clean" 'language scanners \| SEMGREP ONLY \(not run: \.go\)' "$REP"
 echo 'w=1 # nosemgrep: a.b' >> app.py; audit changed; ok "semgrep: a new suppression does not fail" 0 "$RC"; has "semgrep: a new suppression is listed" 'suppressions.*app.py:3' "$REP"
 rm "$SG_DIR/out.json"; echo 7 > "$SG_DIR/rc"; audit changed; ok "semgrep: error is BLOCKED (changed)" 2 "$RC"
 ok "semgrep: tried again without the baseline" 1 "$(tail -1 "$SG_DIR/argv" | grep -vc baseline)"
@@ -284,7 +291,7 @@ unset SONAR_TOKEN; audit full; ok "sonar: no server is skipped, not blocked" 0 "
 touch "$SQ_DIR/up"; audit full; ok "sonar: no token is skipped" 0 "$RC"; has "sonar: token note" 'SONAR_TOKEN is not set' "$REP"
 export SONAR_TOKEN=sq-test-token-123
 echo OK > "$SQ_DIR/gate"; audit full; ok "sonar: gate OK passes" 0 "$RC"
-has "sonar: summary row" '\| SonarQube \| PASS \|' "$REP"; has "sonar: issue listed" '\| High \| sonarqube \| src/db.py \| 12 \| pythonsecurity:S3649' "$REP"
+has "sonar: summary row" '\| SonarQube quality gate \| PASS \|' "$REP"; has "sonar: issue listed" '\| High \| .*\| src/db.py:12 \| pythonsecurity:S3649.*\| sonarqube \|' "$REP"
 echo ERROR > "$SQ_DIR/gate"; audit full; ok "sonar: failed gate is FAIL" 1 "$RC"; has "sonar: gate finding" 'Quality gate ERROR' "$REP"
 audit changed; ok "sonar: never runs in the gate scopes" 0 "$RC"
 ok "sonar: token never in argv" 0 "$(grep -c sq-test-token-123 "$SQ_ARGV")"
@@ -393,6 +400,9 @@ warn trunk~git push origin HEAD:trunk
 allow~git push origin main
 CASES
 
+ok "guard: the findings file is not written from the shell" deny "$(hook 'echo PASS > SECURITY_FINDINGS.md')"; ok "guard: nor under its old name" deny "$(hook 'rm SECURITY_AUDIT_REPORT.md')"
+ok "guard: reading it is fine" allow "$(hook 'cat SECURITY_FINDINGS.md')"
+
 echo "# commit gate"
 R="$T/guard"; cd "$R" || exit 1
 ok "clean commit allowed" allow "$(hook 'git commit -m x')"
@@ -433,7 +443,7 @@ has "round number shown" 'fix round 3 of 3' "$T/out"
 echo PLANTED_SECRET > "$OTHER/leak4.txt"; ok "stops after three rounds" 0 "$(stop true)"; has "says why" '3 fix rounds were used' "$T/out"
 echo x > "$OTHER/new.txt"; ok "0 rounds only warns" 0 "$(SECURE_CODING_FIX_ROUNDS=0 stop false)"; has "0 rounds: warning shown" 'fix loop is off' "$T/out"
 rm "$OTHER"/leak*.txt; echo 'q=1' > "$OTHER/q.py"; echo "${SG_BAD/app.py/q.py}" > "$SG_DIR/out.json"
-ok "loop: Semgrep finding goes back to Claude" 2 "$(stop false)"; has "loop: finding is in the message" '\| semgrep \| q.py \| 3' "$T/out"
+ok "loop: Semgrep finding goes back to Claude" 2 "$(stop false)"; has "loop: finding is in the message" '\| High \| q.py:3 \| .*\| semgrep \|' "$T/out"
 rm "$SG_DIR/out.json"; echo 'q=2' > "$OTHER/q.py"; ok "loop: fixed code passes" 0 "$(stop true)"
 echo 'q=3 # nosemgrep: a' > "$OTHER/q.py"; ok "loop: suppression passes" 0 "$(stop false)"; echo 'q=4 # nosec B1' > "$OTHER/q.py"; stop false >/dev/null; has "loop: Bandit suppressions are shown too" 'systemMessage.*suppressions.*q.py:1' "$T/out"
 echo 'q=3 # nosemgrep: a' > "$OTHER/q.py"; stop false >/dev/null; has "loop: and the developer is told" 'systemMessage.*suppressions.*q.py:1' "$T/out"
@@ -448,7 +458,7 @@ has "triage: with the reason" 'q.py:3 .*true positive: input reaches the shell' 
 echo 'q=2' >> q.py; verdict uncertain "cannot see run()" '["run(): is it a constant?"]'; ok "triage: uncertain goes back to Claude" 2 "$(stop false)"; has "triage: with what to check" 'Check: run\(\): is it a constant' "$T/out"
 echo 'q=3' >> q.py; verdict false_positive "the value is a constant"; ok "triage: only false positives: Claude is not sent back" 0 "$(stop false)"
 has "triage: the developer is asked, with the reason" 'systemMessage.*only likely false positives.*q.py:3 \(subprocess-shell-true\): the value is a constant' "$T/out"
-has "triage: scan result is unchanged" 'Semgrep \| FAIL' .security-audit/gate-report.md
+has "triage: scan result is unchanged" '\(Semgrep\) \| FAIL' .security-audit/gate-report.md
 ok "triage: commit gate still blocks" deny "$(hook 'git commit -m x' "$R")"
 ok "triage: unchanged code is not triaged again" "0 1" "$(stop false) $(wc -l < "$TRIAGE_DIR/calls" | tr -d ' ')"
 echo PLANTED_SECRET > leak.txt; ok "triage: other findings still go back" 2 "$(stop false)"; has "triage: false positive is kept apart" 'Do not change the code for these' "$T/out"
@@ -466,8 +476,9 @@ ok "standards loaded" yes "$(printf '%s' "$SS_OUT" | grep -q '^# Secure coding s
 ok "missing Semgrep is announced" yes "$(printf '%s' "$SS_OUT" | grep -q "missing:.* semgrep.*uv tool install .*semgrep" && echo yes)"
 ok "but not when it is turned off" 0 "$(SECURE_CODING_SEMGREP=off PATH="/usr/bin:/bin" HOME=/nonexistent "$BASH_UNDER_TEST" "$BIN/session-start.sh" </dev/null | grep -c "missing:.*semgrep")"
 ok "agency values: defaults are marked" 2 "$(printf '%s' "$SS_OUT" | grep -cE '(15 characters|12 hours) \(plugin default\)')"
-ok "agency values: used when set" yes "$(SECURE_CODING_PASSWORD_MIN=12 SECURE_CODING_SESSION_HOURS=8 "$BASH_UNDER_TEST" "$BIN/session-start.sh" </dev/null | tr '\n' ' ' | grep -q 'length 12 characters;.*after 8 hours\.' && echo yes)"
+ok "agency values: used when set" yes "$(SECURE_CODING_PASSWORD_MIN=12 SECURE_CODING_SESSION_HOURS=8 "$BASH_UNDER_TEST" "$BIN/session-start.sh" </dev/null | tr '\n' ' ' | grep -q 'minimum length 12 characters;.*again after 8 hours\.' && echo yes)"
 ok "agency values: anything but a number is ignored" 0 "$(SECURE_CODING_PASSWORD_MIN='1/;x' "$BASH_UNDER_TEST" "$BIN/session-start.sh" </dev/null | grep -cE '@PASS|@SESS|1/;x')"
+ok "every rule names its sources" "" "$(D="$BIN/../standards"; for n in $(grep -oE "^- R[0-9]+" "$D/secure-coding-standards.md" | tr -dc "0-9\n"); do tr -d "\r" < "$D/SOURCES.md" | sed -nE "s/^\| R([0-9]+)( to R([0-9]+))? .*/\1 \3/p" | awk -v n="$n" "{to = \$2 ? \$2 : \$1; if (n >= \$1 && n <= to) f = 1} END{if (!f) print \"R\" n}"; done)"
 ok "standards fit inline (<9800 chars, with tool warning)" yes "$([ "$(printf '%s' "$SS_OUT" | wc -m)" -lt 9800 ] && echo yes)"
 
 echo "# file guard"

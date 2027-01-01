@@ -64,12 +64,12 @@ finish() { # finish [MESSAGE] -> let Claude stop, and show the developer MESSAGE
 }
 [ $RC -eq 0 ] && finish
 
-ROWS="$(sed -n '/^## Findings/,/^## Final Status/p' "$REPORT" 2>/dev/null)"
+ROWS="$(sed -n '/^## Open findings/,/^## What the result rests on/p' "$REPORT" 2>/dev/null | sed '$d')"   # findings and notes
 # Line numbers move with every edit, so they do not count as a change.
-SUM="$( { echo "$RC"; printf '%s\n' "$ROWS" | awk -F'|' '/^\|/{print $2 $3 $4 $6}' | sort; } | cksum | tr ' ' '-')"
+SUM="$( { echo "$RC"; printf '%s\n' "$ROWS" | awk -F' [|] ' '/^\|/{sub(/:[0-9]+$/, "", $2); print $1 $2 $3 $NF}' | sort; } | cksum | tr ' ' '-')"
 
 # --- Triage: sets FP and REAL ("file<TAB>line<TAB>rule<TAB>reason" lines), TRIAGE_NOTE, and OPEN (failing rows that are not FP)
-FAILING="$(printf '%s\n' "$ROWS" | grep -E '^\| (Critical|High|Medium|Low|Unrated) ' | grep -v '^| Low | semgrep ')"
+FAILING="$(printf '%s\n' "$ROWS" | grep -E '^\| (Critical|High|Medium|Low|Unrated) ' | grep -v '^| Low .*| semgrep |$')"
 FP=""; REAL=""; TRIAGE_NOTE=""; OPEN="$FAILING"
 find_python() { # sets PY to a Python 3.9 or later (python3 can be a stub on macOS and Windows)
   local c
@@ -101,10 +101,10 @@ triage() {
   }
   FP="$(verdicts '$fp')"; REAL="$(verdicts '$fp | not')"
   [ -n "$FP" ] || return
-  keys="$(printf '%s\n' "$FP" | awk -F'\t' '{print "| semgrep | " $1 " | " $2 " | " $3 ": "}')"
+  keys="$(printf '%s\n' "$FP" | awk -F'\t' '{print "| " $1 ($2 > 0 ? ":" $2 : "") " | " $3 ": "}')"
   OPEN="$(printf '%s\n' "$FAILING" | grep -vF -- "$keys")"
 }
-if [ "${SECURE_CODING_TRIAGE:-on}" != off ] && grep -q ' semgrep ' <<< "$FAILING"; then triage; fi
+if [ "${SECURE_CODING_TRIAGE:-on}" != off ] && grep -q '| semgrep |$' <<< "$FAILING"; then triage; fi
 fp_text() { # the likely false positives, for the developer
   [ -n "$FP" ] || return
   printf '%s\n' "$FP" | awk -F'\t' 'NR <= 5 {n = split($3, r, "."); printf "%s%s:%s (%s): %s", (NR > 1 ? " | " : ""), $1, $2, r[n], $4}
@@ -126,9 +126,9 @@ elif [ "$ROUND" -ge "$MAX" ]; then WHY="$MAX fix rounds were used"
 elif ! printf '%s %s\n' "$((ROUND + 1))" "$SUM" > "$ROUNDS" 2>/dev/null; then WHY="the round could not be recorded in .security-audit"
 fi
 if [ -n "$WHY" ]; then
-  LEFT="$(printf '%s\n' "$OPEN" | awk -F' [|] ' '/^\| (Critical|High|Medium|Low|Unrated) /{n++; what = $2
-    if ($2 == "semgrep") {split($5, p, ": "); k = split(p[1], r, "."); what = r[k]}
-    if (n <= 5) printf "%s%s:%s (%s)", (n > 1 ? "; " : ""), $3, $4, what} END{if (n > 5) printf "; and %d more", n - 5}')"
+  LEFT="$(printf '%s\n' "$OPEN" | awk -F' [|] ' '/^\| (Critical|High|Medium|Low|Unrated) /{n++; what = $NF; sub(/ \|$/, "", what)
+    if (what == "semgrep") {split($3, p, ": "); k = split(p[1], r, "."); what = r[k]}
+    if (n <= 5) printf "%s%s (%s)", (n > 1 ? "; " : ""), $2, what} END{if (n > 5) printf "; and %d more", n - 5}')"
   finish "Security scan still failing, and Claude stopped because $WHY. $SUMMARY.${LEFT:+ Left for you: $LEFT.} Claude's commits stay blocked until the scan passes. For a false positive, tell Claude that you agree to suppress it.${FP:+ Likely false positives, according to AI triage: $(fp_text)}"
 fi
 
@@ -136,8 +136,8 @@ fi
   echo "SECURITY GATE FAILED on your uncommitted changes (fix round $((ROUND + 1)) of $MAX). $SUMMARY"
   echo "Read .security-audit/gate-report.md. Fix each finding at its cause, following the secure coding standards, without"
   echo "breaking what the code does. Then finish: the same scan runs again by itself."
-  echo "If you are sure that a finding is a false positive, or the Document-Only policy applies, do not suppress it: leave the"
-  echo "code, record it in SECURITY_AUDIT_REPORT.md and tell the developer why. The developer decides."
+  echo "When the standards say Ask or Hand over (it looks wrong, or there is no safe repair), do not suppress it: leave the code,"
+  echo "record it in SECURITY_FINDINGS.md and tell the developer why. The developer decides."
   [ $RC -eq 2 ] && echo "A tool could not run. Do not install it: give the developer the command from the notes below."
   if [ -n "$TRIAGE_NOTE" ]; then echo "$TRIAGE_NOTE"; fi
   if [ -n "$REAL" ]; then

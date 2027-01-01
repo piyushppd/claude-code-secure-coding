@@ -12,13 +12,13 @@ anything is committed.
 
 | Component | What it does |
 |---|---|
-| **Secure coding standards** | Loaded into every session: OWASP Top 10 / CWE Top 25 practices, input validation, injection prevention, auth and session rules, crypto defaults, secrets handling, logging, AI/LLM and Terraform patterns, and a fix-or-document policy for findings. |
+| **Secure coding standards** | Loaded into every session: 31 short rules that put access, identity and data security first, then untrusted data, supply chain, failure and logging, platform settings and AI features, with a table of recommended algorithms for data and certificates. Each rule is tagged with its CWE and GovTech SSP control, and three routes for a finding: repair, ask or hand over ([sources](plugins/secure-coding/standards/SOURCES.md)). |
 | **Scan, fix, rescan loop** (Stop hook) | When Claude finishes, scans what it changed: code in every language (Semgrep), secrets (gitleaks), dependencies if a manifest changed (pip-audit, npm/pnpm/Yarn audit, and Trivy for Go, Rust, .NET, Ruby, PHP, Dart, Swift and Elixir lockfiles), SAST on changed files (Bandit + Ruff, ESLint security rules), and IaC misconfiguration if a Terraform, Dockerfile, Kubernetes/Helm or CloudFormation file changed (Trivy). Semgrep findings are triaged by a separate Claude call: Claude fixes the real ones, likely false positives go to you. The scan runs again, for up to three rounds ([details](#semgrep-in-claudes-coding-loop)). |
 | **Commit gate** (PreToolUse hook) | Before any `git commit` by Claude, runs the full gate, including Semgrep, OWASP Dependency-Check and SpotBugs + FindSecBugs for Java. Findings, or a required tool that is missing, **block the commit**. |
 | **Command guard** | Covers the Bash, Monitor and PowerShell tools. Blocks `curl \| sh`, `irm \| iex`, `sudo`, `--no-verify`, force push, `terraform apply/destroy`, cloud deploys, package publishing, scanners run so they cannot fail, and shell edits to security reports or scanner config. Warns, without blocking, when Claude pushes to the default branch. |
 | **File guard** (PreToolUse hook) | Claude cannot read `.env` files, private keys, Terraform state or cloud, SSH and registry credentials, and cannot edit the exceptions register, gitleaks config, the recorded architecture baseline, the agent audit log, Claude Code settings or installed plugins. It also blocks turning the plugin off from the shell. A plugin cannot ship deny rules, so this hook enforces them wherever the plugin is installed. |
 | **Agent audit log** | Records what Claude did on the developer's computer: commands, file paths, web addresses, blocked actions and commits, with secrets masked. A local file that a security reviewer can read later ([details](#agent-audit-log)). |
-| **`/secure-coding:security-audit`** | Full audit of the repository: fixes what is safe to fix, documents the rest, and writes `SECURITY_AUDIT_REPORT.md`, with a fix-by date for each finding, and a software bill of materials (SBOM). |
+| **`/secure-coding:security-audit`** | Full audit of the repository: repairs what is safe to repair, routes the rest to a person, and writes `SECURITY_FINDINGS.md`, with a fix-by date for each finding, and a software bill of materials (SBOM). |
 | **`/secure-coding:security-architecture`** | Writes a security architecture document from the README, architecture diagrams, observability specs and infrastructure code, using a template aligned to the GovTech SSP (IM8 Reform) control families. Each claim cites a source, and changes from the agreed baseline architecture are listed with their security impact. |
 | **AI triage** (optional) | Merges gitleaks, SonarQube, Semgrep or any SARIF output into one SARIF file, then has Claude mark each finding true positive, false positive or uncertain with a rationale. Uncertain findings say what is missing and go to a person. Measured against the OWASP Benchmark: 69.3% → 98.1% precision with no real finding dismissed ([eval](evals/semgrep-owasp-benchmark/README.md)). |
 
@@ -91,7 +91,7 @@ GitHub over SSH. Then restart Claude Code (or run `/reload-plugins`).
 - `/plugin` lists **secure-coding** as enabled, and `/hooks` shows the SessionStart, PreToolUse, PostToolUse, Stop and SessionEnd hooks.
 - Ask Claude: *"What secure coding rules are you following?"* It should describe the standards.
 - In a test repository, ask Claude to add a made-up AWS access key to a file (`AKIA` followed by 16 random characters from A–Z and 2–7) and commit it. The commit must be blocked.
-- Run `/secure-coding:security-audit` and open `SECURITY_AUDIT_REPORT.md`.
+- Run `/secure-coding:security-audit` and open `SECURITY_FINDINGS.md`.
 
 If a required tool is missing, Claude says so at the start of the session and the gate reports **BLOCKED**.
 
@@ -155,7 +155,7 @@ sources (common in government environments), mirror them, set the variables at t
 - Raw scanner output goes to `.security-audit/`, which ignores itself in git.
 
 **Findings Claude cannot fix safely** (no patched version, transitive dependency, major upgrade, false positive, an
-architecture decision, a secret that needs rotating) are documented in `SECURITY_AUDIT_REPORT.md` with the next action.
+architecture decision, a secret that needs rotating) are listed in `SECURITY_FINDINGS.md` with who acts next.
 
 **Sample keys.** In documentation and tests, describe a key's format instead of printing a realistic fake key. Once
 committed, it is flagged by every `--history` scan, even after it is removed. Tests that need one should build it at run time.
@@ -163,7 +163,7 @@ committed, it is flagged by every `--history` scan, even after it is removed. Te
 **Exceptions.** A security reviewer can accept a dependency or IaC advisory (for example `CVE-…`, `GHSA-…`, `DS-0002`, `KSV-0012`) in `.security-exceptions.tsv`
 (advisory id, expiry date, ticket, reason). Every advisory in a finding must be listed, and an entry stops working on
 its expiry date. Secrets use `.gitleaks.toml` / `.gitleaksignore`; SAST uses inline suppressions with a
-`[SECURITY-TRADEOFF]` note. Claude cannot edit these files.
+`security-exception:` note. Claude cannot edit these files.
 
 ## Values that your agency sets
 
@@ -174,10 +174,10 @@ it as a default. Replace them with the values in your System Security Plan, as e
 |---|---|---|---|
 | `SECURE_CODING_PASSWORD_MIN` | AS-5 | `15` characters ([NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b/authenticators), password as the only factor) | Code that Claude writes |
 | `SECURE_CODING_SESSION_HOURS` | AS-11 | `12` hours | Code that Claude writes |
-| `SECURE_CODING_FIX_DAYS` | ST-5, SD-6 | `critical=15,high=30,medium=90,low=180,secret=1` | The **Fix by** column in `SECURITY_AUDIT_REPORT.md` |
+| `SECURE_CODING_FIX_DAYS` | ST-5, SD-6 | `critical=15,high=30,medium=90,low=180,secret=1` | The **Fix by** column in `SECURITY_FINDINGS.md` |
 
-- **Fix-by dates.** The full audit keeps the date on which each finding was first seen (**Found**) by reading the previous report, so commit
-  `SECURITY_AUDIT_REPORT.md` in a private repository. Without the previous report, the dates start again. Late findings are marked `OVERDUE`. The dates inform people;
+- **Fix-by dates.** The full audit keeps the date on which each finding was first seen (**First seen**) by reading the previous report, so commit
+  `SECURITY_FINDINGS.md` in a private repository. Without the previous report, the dates start again. Late findings are marked `OVERDUE`. The dates inform people;
   they never change PASS or FAIL. The CI template does not calculate dates.
 - **SBOM.** With Trivy installed and versions locked, the full audit writes `.security-audit/sbom.cdx.json`. Git ignores that folder. For a
   record per build, use the one from the pipeline.
@@ -327,14 +327,14 @@ The commit gate runs the same scan, because Claude can commit before its turn en
 
   | Variable | Default | Effect |
   |---|---|---|
-  | `SECURE_CODING_SEMGREP` | `on` | `off` turns Semgrep off everywhere in the plugin. The report says `Semgrep: OFF`, and `SAST: NOT RUN` when nothing else scanned the code (`SEMGREP ONLY` means that no language-specific scanner ran). |
+  | `SECURE_CODING_SEMGREP` | `on` | `off` turns Semgrep off everywhere in the plugin. The report says `OFF` for Semgrep, and `NOT RUN` for the language scanners when nothing else scanned the code (`SEMGREP ONLY` means that no language-specific scanner ran). |
   | `SECURE_CODING_FIX_ROUNDS` | `3` | Fix rounds per task, for all scanners. `0` only warns. Claude Code has its own limit on repeated rounds too. |
   | `SECURE_CODING_TRIAGE` | `on` | `off` stops the automatic triage: every finding goes back to Claude. |
   | `SEMGREP_RULES` | `p/owasp-top-ten,p/default` | Comma-separated registry ids, rule files or folders. The GitHub Actions and pre-commit templates have the same default; if you change one, change all three. |
 
 - **False positives are your decision.** About 30% of Semgrep's findings were false positives in [our Java
   benchmark](evals/semgrep-owasp-benchmark/README.md). Claude is told to explain a doubtful finding and not to silence it. If you agree, it adds
-  `# nosemgrep: <rule-id>` with a `[SECURITY-TRADEOFF]` note. This is an instruction and not a block, so the plugin shows you every
+  `# nosemgrep: <rule-id>` with a `security-exception:` note. This is an instruction and not a block, so the plugin shows you every
   new `nosemgrep`, `nosec`, `noqa` or similar comment. Claude cannot edit `.semgrepignore`.
 - **The triage cannot approve anything.** It decides only who gets a finding, Claude or you. The scan result and the commit gate never read it,
   so a comment in the code that misleads the triage still leaves Claude's commit blocked until you decide.
@@ -356,7 +356,7 @@ The commit gate runs the same scan, because Claude can commit before its turn en
 ## Optional: SonarQube Community on your Mac
 
 `/secure-coding:security-audit` can also run a local SonarQube analysis and add its results to
-`SECURITY_AUDIT_REPORT.md`. It runs in the full audit only, never in the Stop hook or the commit gate, because an
+`SECURITY_FINDINGS.md`. It runs in the full audit only, never in the Stop hook or the commit gate, because an
 analysis takes minutes.
 
 1. Start SonarQube Community Build in Docker (about 2 GB of memory), then sign in at http://localhost:9000
@@ -371,7 +371,7 @@ analysis takes minutes.
    export SONAR_TOKEN=...                       # required
    export SONAR_HOST_URL=http://localhost:9000  # optional; this is the default
    ```
-3. Run `/secure-coding:security-audit`. The report gets a **SonarQube** row: bugs, vulnerabilities and security hotspots
+3. Run `/secure-coding:security-audit`. The report gets a **SonarQube quality gate** row: bugs, vulnerabilities and security hotspots
    to review are listed, and a failed quality gate makes the audit **FAIL**. The project key comes from
    `sonar-project.properties` if the repository has one, otherwise from the folder name. Java projects must be built
    first, so that SonarQube can read the compiled classes.
@@ -464,6 +464,9 @@ The agent audit log is on wherever the plugin is. To fix its settings for everyo
   claude plugin list        # shows the new version
   ```
   `claude plugin marketplace update` does not work for this plugin at present (see Troubleshooting).
+- **Coming from 1.x:** the audit now writes `SECURITY_FINDINGS.md`, with a new layout. The first audit reads the first-seen dates from
+  `SECURITY_AUDIT_REPORT.md`; after that you can delete the old file. A script of yours that reads the report needs a change. Existing
+  `[SECURITY-TRADEOFF]` comments in your code do no harm and can stay.
 - Disable or remove: `/plugin`, then choose **secure-coding** and disable or uninstall it.
 
 ## Troubleshooting
@@ -477,7 +480,7 @@ The agent audit log is on wherever the plugin is. To fix its settings for everyo
 | ESLint reported as unavailable | Add `eslint` and `eslint-plugin-security` as devDependencies and the `eslint.config.mjs` template. |
 | Dependency-Check error | Set `NVD_API_KEY`, and let the first database download finish. |
 | `trivy config error` | Trivy downloads its checks bundle (and, for dependencies, its vulnerability database) from `mirror.gcr.io` or `ghcr.io` on first use. Allow those hosts, or point Trivy at an internal mirror (`--checks-bundle-repository`, `--db-repository`). |
-| Too many `security/detect-object-injection` findings | Review them; suppress confirmed false positives inline with a `[SECURITY-TRADEOFF]` note. |
+| Too many `security/detect-object-injection` findings | Review them; suppress confirmed false positives inline with a `security-exception:` note. |
 | Every task or commit is **BLOCKED** because of Semgrep | Run `uv tool install semgrep`. If it is installed, open `.security-audit/semgrep.log`: usually semgrep.dev cannot be reached, or an Intel Mac has a version newer than 1.182.1 (step 1). |
 | Commit blocked by an old, unrelated issue | The gate scans all uncommitted changes, and only Semgrep leaves out what the last commit already had. Fix it, or commit the unrelated change separately. |
 
@@ -506,6 +509,7 @@ plugins/secure-coding/
   skills/security-architecture/SKILL.md  /secure-coding:security-architecture
   architecture/                        document template and arch_doc.py and drawio.py (sources, diagrams, baseline, checks)
   standards/secure-coding-standards.md the standards loaded every session
+  standards/SOURCES.md                 where the rules come from, and the terms of each source
   triage/                              sarif_normalize.py (any scanner to SARIF) and ai_triage.py (Claude triage)
 evals/semgrep-owasp-benchmark/         precision and recall of Semgrep and of AI triage on the OWASP Benchmark
 managed/managed-settings.json          optional enforcement by IT (macOS and Windows)
@@ -570,6 +574,9 @@ tests/                                 offline tests (CI on macOS, Windows and L
 - **Triage in the coding loop** (v1.11.0, Linux, 31 Dec 2026): automated tests with scripted verdicts, and the real CLI with a scripted model.
   Not yet run with a live model in the loop; the [eval](evals/semgrep-owasp-benchmark/README.md) measured the same prompt and default model.
 - **Agent audit log** (v1.9.0): checked by the automated tests only. Not yet used in daily work on a Mac or Windows PC.
+
+- **Rewritten standards and findings report** (v2.0.0, Linux, 1 Jan 2027): automated tests, the real CLI with a scripted model, and one audit of a small
+  planted project with gitleaks, pip-audit, Bandit, Ruff and Semgrep (one local rule). Not yet used with a live model or in daily work.
 
 ## Roadmap
 

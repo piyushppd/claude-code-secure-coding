@@ -1,11 +1,9 @@
-# SECURITY CONTEXT
-# Entry Points  : pull requests, pushes to main, a weekly schedule, manual runs
-# Trust Boundary: pull request code is untrusted; it is scanned, never built or run
-# Data Sinks    : the job log; your SonarQube server (optional)
-# Auth Required : read-only GITHUB_TOKEN; SONAR_TOKEN for SonarQube only
-# Sensitive Data: source code; secret findings are redacted in the log
-# Known Risks   : a pull request can edit this file and the scanner config, so protect them with CODEOWNERS
-# Created       : 2026-12-22
+# Security note
+# Reachable by: anyone who can open a pull request, plus pushes to main, a weekly schedule and manual runs
+# Protects:     the repository's source code, the optional SONAR_TOKEN, and the decision to merge
+# Relies on:    a read-only GITHUB_TOKEN; pull request code is scanned and never built or run; secrets are redacted in the job log
+# Not covered:  a pull request can edit this file and the scanner settings, so protect them with CODEOWNERS
+# Recheck when: a job gains a secret, write access, or a step that runs the project's code
 #
 # Security scan, the pipeline counterpart of the secure-coding plugin's gate.
 # Copy to .github/workflows/security-scan.yml in your project, then search for "EDIT".

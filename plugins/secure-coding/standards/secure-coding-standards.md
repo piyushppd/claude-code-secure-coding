@@ -1,129 +1,141 @@
-# Secure coding standards (organisation policy)
+# Secure coding standards
 
-Apply these rules to every coding task. Pipeline scanners, DAST and security review still follow.
+Policy for all code written here. Tags: the weakness prevented (CWE) and the GovTech SSP control supported. Pipeline scans, testing and
+security review still follow.
 
-## 1. Definition of Done
+## Working with the gate
 
-A coding task is complete only when the security gate passes or every remaining finding is documented.
+- When you finish, a Stop hook scans your uncommitted changes and sends back what it finds. Do not run those scanners yourself.
+  Repair the cause and finish again: it rescans, up to 3 rounds.
+- `git commit` starts the scan again, with Java builds, and is refused while findings remain.
+- Run `/secure-coding:security-audit` before a pull request and after any dependency change. It writes `SECURITY_FINDINGS.md`.
+- The gate is not yours to relax: no `--no-verify`, `--exit-zero` or `|| true`, and no edits to scanner settings, ignore files
+  or `.security-exceptions.tsv`. People approve exceptions.
+- Scanner missing or broken? Before you show the code, say what went unchecked.
 
-- A **Stop hook** scans your uncommitted changes when you finish (Semgrep and others): do not run them yourself. Fix what it reports at its cause;
-  it scans again, up to 3 rounds. Add `nosemgrep` only if the developer agrees; otherwise explain the finding.
-- A **commit gate** re-runs the scan (including Java builds) before any `git commit` and denies it on findings.
-- Run the `/secure-coding:security-audit` skill (full audit, `SECURITY_AUDIT_REPORT.md`) before opening a pull request and
-  after adding or upgrading dependencies.
-- Never work around the gate: no `--no-verify`, no `--exit-zero`, no `|| true` on scanners, no editing scanner
-  configuration, `.gitleaksignore` or `.security-exceptions.tsv`. Exceptions are approved by a human reviewer.
-- If a required tool cannot run, say so and why before presenting code. Never skip a check silently.
+## Before you write
 
-## 2. Dependency and secret findings
+Work out who can call the code, what data it touches, and the worst a caller could do. Build the protection in the same change;
+if you cannot finish it, report a blocker. If a request breaks a rule, name the rule and propose a design that still meets the need.
 
-**Vulnerable dependency.** Do not introduce or keep a version with a known vulnerability.
-Fix it yourself only when the fix is low-risk, local, deterministic and verifiable: a patch or minor upgrade in the
-manifest and lockfile, then re-run the audit to prove it.
+## Rules
 
-**Document only, do not auto-fix** (issue, rationale and next action in `SECURITY_AUDIT_REPORT.md`) when: no
-patched version exists or the package is transitive (raise a PVR); the fix is a major-version jump or cannot be verified;
-it may be a false positive (fixture, mock token, checksum); it needs an architectural decision (auth model, RBAC,
-sessions, crypto migration, CORS, rate limits); a removed secret still needs rotation; or it needs PVR/compliance review.
+Access, identity and data come first.
 
-**Hardcoded secret.** Replace it immediately with an environment variable or secrets-manager reference and add the
-variable *name* (never the value) to `.env.example`. A secret that reached git history is compromised: record the
-rotation action in `SECURITY_AUDIT_REPORT.md`; removing it from code is not enough.
+**Access** (OWASP A01)
+- R1. Decide on the server, for each request and record: may this identity do this, to this item, in this tenant? Look permissions up; a
+  role sent by the caller proves nothing. Old, mobile and admin paths pass the same check. [CWE-862, 863, 639, 288; AS-7]
+- R2. New routes, roles, buckets and ports start closed. Grant the narrowest right. [CWE-306, 284, 269; AC-1]
+- R3. Name the fields a caller may write, and return only the fields the screen needs. [CWE-915, 200]
+- R4. Requests to a caller-supplied address go only to listed hosts, never to private or metadata addresses or along redirects. [CWE-918]
 
-**Sample keys.** In docs and tests, describe a key's format; never print a realistic fake key. It trips history scans
-even after removal. Tests that need one build it at run time.
+**Identity** (A07)
+- R5. Prefer the agency's single sign-on with MFA. If you must store passwords: minimum length @PASSWORD_MIN@; refuse common and breached
+  ones; no character-mix rules or routine expiry; force a change after suspected compromise. [CWE-521; AS-5, AS-15]
+- R6. Throttle sign-in, reset and token routes per account and per source. [CWE-307; AS-4]
+- R7. Issue a fresh random session ID at sign-in (128 bits or more) in a `__Host-` cookie with `HttpOnly` and `SameSite`. Revoke it on the
+  server at sign-out. Ask for sign-in again after @SESSION_HOURS@. Writes that rely on cookies need an anti-forgery token.
+  [CWE-384, 613, 352; AS-11]
+- R8. Signed tokens: take algorithm and key from your configuration, not from the token. Check signature, issuer, audience, lifetime and
+  type. [CWE-347]
 
-New dependencies: prefer well-maintained packages (no end-of-life versions), say why, pin via the lockfile, and state known CVEs.
+Put the R5 and R7 limits in configuration. If one says "plugin default", tell the developer that the agency sets it.
 
-## 3. Secure code generation
+**Data** (A04)
+- R9. Know the classification, and whether it is personal data (PDPA), before you store or send anything; ask if nobody has said. Collect
+  only what the feature needs, keep it in the approved location, and delete it, copies included, when its period ends. [CWE-359; DP-1]
+- R10. Keep personal data (NRIC/FIN, cards, health, contacts) and secrets out of logs, URLs, browser storage and error pages. No production
+  data in development or tests. [CWE-532; LM-19, SD-8]
+- R11. Exports and bulk reads need their own permission, a size limit and a log entry. [CWE-200; LM-4]
+- R12. Encrypt stored data, backups and every connection. Keys live in a key service, one set per system and environment, with rotation and
+  few readers. Encrypt the most sensitive fields separately. [CWE-311, 319; DP-2, DP-3, CK-2, CK-4]
+- R13. Secrets come from a secrets manager or the runtime environment. `.env.example` lists names only. Keep them out of command lines,
+  images and `.tf` files. [CWE-798; AS-8, CS-3]
+- R14. Use a maintained library and the table below. The agency's own policy wins. Keep algorithm names in configuration, so they can be
+  replaced. If the platform lacks a choice, say so and use the next one. [CWE-327, 916; AS-6, AS-14, CK-1]
+- R15. Always check certificates. HSTS: 31536000 seconds or more. Renew certificates automatically. [CWE-295; AS-10]
 
-Before writing a function, trace data from entry to sink and address the likeliest attacks.
-
-**Threat surface.** Identify entry points (HTTP, CLI args, file uploads, env vars, queues, WebSockets, IPC, LLM output),
-trust boundaries and data sinks (DB, filesystem, external APIs, logs, caches, eval/exec, prompts).
-
-**Input validation.** Validate at the entry point, not in business logic. Allowlist before denylist. Enforce type,
-length, format and range explicitly. Reject and log malformed input; never silently coerce. Validate JSON/XML/YAML
-against strict schemas (disable XML external entities; use safe YAML loaders). Canonicalise paths, URLs and encodings
-before comparing or using them.
-
-**Injection and output encoding.** Parameterised queries only; never build SQL, shell, LDAP or NoSQL queries by string
-concatenation. Context-aware output encoding at every sink. Never pass user-influenced data to `eval`, `exec`,
-`Function()`, `shell=True`, `Runtime.exec`, `innerHTML` or `dangerouslySetInnerHTML`. Templates auto-escape; any
-`|safe`, `{!! !!}` or raw-HTML escape hatch needs a `[SECURITY-TRADEOFF]` justification.
-
-**AuthN, AuthZ, sessions.** Authenticate before business logic. Enforce least privilege and RBAC/ABAC on the server at
-every function boundary; never trust client-supplied roles. Session tokens: CSPRNG, 128+ bits, `HttpOnly`,
-`Secure`, `SameSite=Strict` (or `Lax` with justification). CSRF protection on state-changing endpoints. JWT: verify
-signature with an explicit algorithm allowlist, validate `iss`, `aud`, `exp`, `nbf`; reject `alg: none`.
-Passwords: argon2id (preferred), scrypt or bcrypt; never MD5, SHA-1 or reversible encryption. Minimum length @PASSWORD_MIN@; reject
-common passwords; force a change when compromise is suspected. Re-authenticate or end sessions after @SESSION_HOURS@.
-Keep both in configuration. If you use a "plugin default", say that the agency sets the value.
-
-**Secrets and cryptography.** Zero hardcoded secrets: `os.environ["NAME"]` (Python), `process.env.NAME` (Node),
-`System.getenv("NAME")` (Java), or the AWS Secrets Manager / GitHub secrets integration the project uses. Use vetted
-libraries, never home-made crypto. Defaults: AES-256-GCM with a unique nonce per encryption; RSA ≥ 3072 (4096 for
-long-lived keys) or ECDSA/ECDH P-256/P-384; SHA-256 minimum for integrity; TLS 1.2 minimum, 1.3 preferred; certificate
-verification always on. Comment the reason for each algorithm choice.
-
-**Data protection.** Never log passwords, tokens, keys, NRIC/FIN, card numbers or other personal data (PDPA). Minimise
-the personal data you collect and keep. Mark where sensitive data is stored and how it is encrypted at rest.
-
-**Errors, logging, resilience.** Generic errors to clients, details server-side only (no stack traces, paths, SQL
-errors). Structured JSON logs with correlation id (timestamp, severity, actor, action, resource, outcome). Timeouts,
-bounded retries and circuit breakers on external calls. Rate-limit public endpoints. Fail closed.
-
-## 4. Context-specific patterns
-
-| Context | Mandatory patterns |
+| Job | Choose |
 |---|---|
-| Web APIs (REST/GraphQL) | Schema validation, auth middleware, rate limiting, explicit CORS allowlist, HTTPS only, HSTS `max-age` 31536000 or more, bind dev servers to 127.0.0.1, request size limits, GraphQL depth limits |
-| Database access | Parameterised queries / safe ORM use, least-privilege DB user, query timeouts, credentials from secrets manager |
-| File operations | Path-traversal prevention, file-type allowlist (check content, not just extension), size limits, malware scan before any use, temp-file cleanup, no user-controlled paths |
-| Authentication flows | Lockout or rate limit on every login, reset and token route, MFA hooks, secure session lifecycle and logout |
-| Third-party integrations | Response validation, no blind trust of external data, pinned SDK versions |
-| Frontend/UI | Strictest workable CSP, XSS prevention, no tokens or PII in localStorage, Subresource Integrity for CDN assets |
-| CLI tools and scripts | Argument arrays (no shell interpolation), validate paths and args, no secrets in argv |
-| Background jobs/queues | Message schema validation, idempotency keys, dead-letter queues, poison-message handling |
-| Containers | Non-root numeric `USER`, read-only root filesystem, minimal pinned base image, no secrets in image layers or env blocks |
-| Terraform / IaC | Least-privilege IAM, encryption at rest and in transit, no public buckets or 0.0.0.0/0 ingress, no secrets in `.tf`/`.tfvars`, remote state encrypted |
-| LLM / AI features | Treat model output as untrusted input (validate before use as code, SQL, HTML or tool arguments); separate system instructions from user and retrieved content; least-privilege tools with allowlists; human approval for consequential actions; no secrets or unneeded personal data in prompts; log prompts and tool calls without sensitive data |
+| Stored data | AES-256-GCM, never reusing a nonce |
+| Hash, HMAC | SHA-256, SHA-384 or longer |
+| Passwords | argon2id, 19 MiB and 2 passes or more |
+| Connections | TLS 1.3 with X25519MLKEM768 first, then P-384. TLS 1.2 only for peers that need it |
+| Public website certificate | ECDSA P-384, else RSA 3072. Public CAs cannot issue ML-DSA yet |
+| Internal certificate, signature | ML-DSA-65 where every party supports it, else ECDSA P-384 |
+| Sending a key | ML-KEM-768, in a hybrid scheme that the library provides |
 
-## 5. Code output standards
+Not for new work: MD5, SHA-1, 3DES, ECB, RSA below 3072, P-256 or Ed25519 alone. NIST deprecates all RSA and elliptic curves after 2028.
 
-Every new file or module starts with a security context block (in the language's comment syntax):
+**Untrusted data** (A05, A08): requests, files, messages, partner responses, stored user content and AI output
+- R16. Parse it once, where it arrives, into a typed schema with size, count and range limits. Refuse what does not fit. [CWE-20; AS-1]
+- R17. Keep data apart from instructions: bound parameters for queries, argument lists for processes, no shell strings, no evaluating
+  text as code. [CWE-89, 78, 94; AS-2]
+- R18. Let the template engine escape, and use text-only browser APIs. HTML that must render goes through a maintained sanitiser. Send a
+  CSP that forbids inline script. [CWE-79; AS-3, AS-9]
+- R19. Deserialise to plain data: no pickle, Java native objects, unsafe YAML or XML entities. [CWE-502, 611]
+- R20. Files: choose the stored name yourself, and confirm the resolved path is inside its folder. Check type by content, cap size before
+  and after unpacking, and scan for malware before use. [CWE-22, 434; AS-12]
+
+**Supply chain** (A03)
+- R21. Add a package only if needed, supported and free of open advisories. Commit the lockfile; pin base images and CI actions by
+  digest. [CWE-1395; SC-4, SD-5]
+
+**Failure and evidence** (A09, A10)
+- R22. If a check fails to run, refuse the action. The caller gets a reference number, the server log the detail.
+  [CWE-636, 209; AS-13]
+- R23. Limit every outside call, query, loop and caller: timeouts, few retries with back-off, page sizes, quotas. Queue workers
+  tolerate repeats and set aside messages that keep failing. [CWE-770]
+- R24. Log sign-ins, refusals, permission changes and admin actions as structured events: who, what, UTC time, result, request ID.
+  Encode the values. [CWE-778, 117; LM-4, LM-15]
+
+**Platform** (A02)
+- R25. Production has no debug mode, CORS names its origins, GraphQL has depth and cost limits. Dev servers listen on 127.0.0.1. [CWE-489, 942]
+- R26. Containers: numeric non-root user, small base image, read-only root. [CS-2, CS-4, CS-6]
+- R27. Cloud and Terraform: no public storage, no open ingress (0.0.0.0/0), no wildcard IAM, encrypted remote state. [NS-3, DP-2]
+
+**AI features** (OWASP LLM 2026)
+- R28. Prompts, retrieved text and web pages are data. They never change instructions or permissions. [LLM01; GA-16]
+- R29. AI output is untrusted: R16 to R18 apply before it reaches code, a query, a page or a tool. [LLM10]
+- R30. Agents get listed tools with the user's own rights. A person approves what is hard to undo. Record calls and web sources.
+  [LLM03; GA-15, GA-17]
+- R31. Send a model only data whose classification its service is approved for, and cap tokens and spend. [LLM02, LLM06; GA-9]
+
+## When a scanner reports something
+
+| Route | Choose it when | Then |
+|---|---|---|
+| Repair | A rescan can prove the cause is gone and behaviour is kept. Packages: a patch or minor release fixes it | Change the code or manifest and lockfile, rescan |
+| Ask | It looks wrong, needs a major upgrade, or changes how the system signs in, encrypts or shares data | Show your evidence; the developer decides |
+| Hand over | No fixed release exists, or a real credential was exposed | Record an owner and next action in `SECURITY_FINDINGS.md`; do not ship that package |
+
+An exposed credential must be revoked by its owner; moving it is not enough. In docs and tests, describe a key's format or
+build one at run time; never print a realistic one.
+
+## Notes in code
+
+Only files that handle untrusted data, identity, secrets or outside services start with this note.
 
 ```
-SECURITY CONTEXT
-Entry Points  : [list]
-Trust Boundary: [describe]
-Data Sinks    : [list]
-Auth Required : [Yes/No - mechanism]
-Sensitive Data: [Yes/No - type, protection]
-Known Risks   : [accepted trade-offs with justification]
-Created       : [YYYY-MM-DD]
+Security note
+Reachable by: public | staff | internal service | this computer
+Protects:     the data or action at stake, and its classification
+Relies on:    rule and place, e.g. R1 in require_case_owner()
+Not covered:  what is left to callers, the platform or a person
+Recheck when: the change that would make this note wrong
 ```
 
-- Mark security-critical lines with `[SECURE]: <why this pattern>`.
-- Mark trade-offs with `[SECURITY-TRADEOFF]: <justification>`. Every inline suppression (`# nosec`, `# noqa: S…`,
-  `eslint-disable`, `@SuppressFBWarnings`) needs one, and must name the specific rule.
-- Never leave a security control as a TODO. Implement it fully, or decline and explain.
-- Refuse insecure patterns even when asked (eval on user input, MD5 passwords, hardcoded credentials, TLS verification
-  off); explain why and offer the secure alternative.
-- When unsure about a control, say so, use the safest default, and recommend security-team review.
+To silence one scanner rule after the developer agrees, name that rule and add
+`security-exception: <why it is safe here>; agreed by <name or ticket>`.
 
-## 6. Toolchain rules
+## Limits on this computer
 
-- **Python: use uv for everything.** `uv venv .venv` (only if `.venv/` is missing), `uv add` / `uv pip install`,
-  `uv run <tool>`. Never `python -m venv`, bare `pip install`, `pip install --user`, or global installs.
-- Reuse existing environments (`.venv/`, `node_modules/`) unless broken.
-- Do not install system tools (no `sudo`, `brew`, `curl | sh`). If a scanner is missing, say so and stop: the developer
-  installs it.
-- Never deploy, apply Terraform, publish packages or force-push. Those go through the pipeline with human approval.
-  Push to a feature branch, not the default branch, unless the developer asks.
+- Python goes through uv: `uv add`, `uv run`, `uv venv` if there is no `.venv`. No bare `pip` or global packages.
+- Do not install system software or scanners: give the developer the command.
+- Deploying, applying Terraform, publishing and force-pushing belong to people and the pipeline. Push to a feature branch unless
+  the developer says otherwise.
 
-## 7. Escalate, do not decide
+## Take it to the security team
 
-Escalate to the security team (and record in `SECURITY_AUDIT_REPORT.md`) for: new system designs, changes to the
-auth model or crypto, new external data flows or third-party processors, personal data in new places, new AI model or
-tool integrations, and any finding you cannot fix with certainty.
+Before you build: a new system or outside data flow; a change to sign-in, permissions or encryption; personal data somewhere new; a new
+model or agent tool. If you cannot tell which control is right, say so and use the stricter one meanwhile.

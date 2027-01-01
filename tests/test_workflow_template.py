@@ -69,10 +69,10 @@ class WorkflowTemplate(unittest.TestCase):
             self.assertNotIn(bypass, TEXT)
 
     def test_only_valid_unexpired_exceptions_apply(self):
-        rows = ("CVE-2024-0001\t2999-01-01\tPVR-1\tok\n"
-                "CVE-2024-0002\t2000-01-01\tPVR-2\texpired\n"
+        rows = ("CVE-2024-0001\t2999-01-01\tRISK-1\tok\n"
+                "CVE-2024-0002\t2000-01-01\tRISK-2\texpired\n"
                 "CVE-2024-0003\t2999-01-01\t\tno ticket\n"
-                "*\t2999-01-01\tPVR-3\tnot an advisory\n")
+                "*\t2999-01-01\tRISK-3\tnot an advisory\n")
         result, ignore = run_step("Apply accepted risks", {".security-exceptions.tsv": rows})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(ignore, "CVE-2024-0001\n")

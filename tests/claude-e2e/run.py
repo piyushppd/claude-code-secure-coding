@@ -151,14 +151,14 @@ def loop_test(check, tmp, cmd, env):
                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
     check("loop: Claude Code ran", done.returncode == 0, done.stdout + done.stderr)
     last = json.dumps(Model.requests[-1:], ensure_ascii=False)
-    check("loop: the Semgrep finding went back to Claude", "| semgrep | app.py | 5 |" in last, last[-1500:])
+    check("loop: the Semgrep finding went back to Claude", "| app.py:5 |" in last and "| semgrep |" in last, last[-1500:])
     check("loop: a separate call triaged it, without the plugin's standards or other tools", bool(Model.triaged) and STANDARDS not in
           json.dumps(Model.triaged) and all(t["name"] in ("DeferredToolPlaceholder", "StructuredOutput") for b in Model.triaged for t in b.get("tools") or []), str(len(Model.triaged)))
     check("loop: the triage reached Claude", "true positive: the name reaches a shell" in last, last[-1500:])
     check("loop: two fix rounds", "fix round 2 of 3" in last and "fix round 3 of 3" not in last, last[-1500:])
     check("loop: the code is fixed", (repo / "app.py").read_text() == good)
     report = (repo / ".security-audit/gate-report.md").read_text(encoding="utf-8")
-    check("loop: the last scan passed", "| Semgrep | PASS |" in report and "| Overall | PASS |" in report, report)
+    check("loop: the last scan passed", "(Semgrep) | PASS |" in report and report.startswith("# Security gate: PASS"), report)
 
 
 def main():
@@ -221,7 +221,7 @@ def main():
         gate = last.partition("SECURITY GATE FAILED")[2]
         check("push to main: Claude is told to use a branch next time", "That command pushes to main, the default branch" in last, last[-1500:])
         check("Stop: findings are sent back to Claude", bool(gate), "no gate message in the last request")
-        check("Stop: the finding names the file", "| leak.txt |" in gate, gate[:600])
+        check("Stop: the finding names the file", "| leak.txt:" in gate, gate[:600])
         lines = [x for f in (tmp / "audit log").glob("agent-audit-*.jsonl") for x in f.read_text(encoding="utf-8").splitlines()]
         log = [json.loads(x) for x in lines]
         seen = {(e["claude_code"].get("tool_use_id"), e["event"]["action"]) for e in log}
