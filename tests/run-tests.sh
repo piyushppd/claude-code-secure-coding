@@ -235,8 +235,10 @@ sed "s/| $(day -40) |/| $(day 400) |/" "$REP" > "$T/r"; cp "$T/r" "$REP"; audit 
 # The report had another name and layout before 2.0.0; its dates carry over once.
 rm -f "$REP"; printf '%s\n' '| Severity | Tool | File | Line | Issue | Recommended Fix | Found | Fix by |' "| High | semgrep | app.py | 9 | $(jq -r '.results[0]|"\(.check_id): \(.extra.message | gsub("[|]"; "\\|"))"' "$SG_DIR/out.json") | x | $(day -5) | $(day 25) |" > SECURITY_AUDIT_REPORT.md
 CLAUDE_PROJECT_DIR="$R" "$BASH_UNDER_TEST" "$BIN/security-audit.sh" >/dev/null 2>&1; has "dates: carried over from the old report" "\\| $(day 25) \\| app.py:3 .*\\| $(day -5) \\|\$" SECURITY_FINDINGS.md; has "dates: and the old file is explained" 'replaces SECURITY_AUDIT_REPORT.md' SECURITY_FINDINGS.md
-ok "report: most serious first" "High High" "$(sed -n 's/^| \(High\|Low\|Medium\) |.*/\1/p' SECURITY_FINDINGS.md | paste -sd' ' -)"; has "report: counts" '^2 open, 0 accepted\. Scanned: full' SECURITY_FINDINGS.md
+has "report: counts" '^2 open, 0 accepted\. Scanned: full' SECURITY_FINDINGS.md
 rm SECURITY_AUDIT_REPORT.md SECURITY_FINDINGS.md
+jq -c '.results = [(.results[0] | .extra.severity = "INFO"), .results[0]]' <<< "$SG_BAD_DATES" > "$SG_DIR/out.json"; audit full
+ok "report: most serious first" "High High Low" "$(sed -nE 's/^\| (High|Medium|Low) \|.*/\1/p' "$REP" | paste -sd' ' -)"; echo "$SG_BAD_DATES" > "$SG_DIR/out.json"
 audit changed; ok "dates: not in the gate report" 0 "$(grep -c 'Fix by' "$REP")"
 rm "$SG_DIR/out.json"
 
