@@ -14,7 +14,7 @@
 #   --fast           skip build-based Java tools (Maven/Gradle); they run at commit
 #   --history        also scan full git history for secrets (full scope only)
 #   --report PATH    where to write the markdown report
-#                    (default: SECURITY_AUDIT_REPORT.md at the repo root)
+#                    (default: SECURITY_FINDINGS.md at the repo root)
 #
 # Exit codes: 0 PASS | 1 FAIL (findings) | 2 BLOCKED (required tool unavailable)
 #
@@ -52,7 +52,11 @@ if git -C "$ROOT" rev-parse --show-toplevel >/dev/null 2>&1; then
   ROOT="$(git -C "$ROOT" rev-parse --show-toplevel)"; IS_GIT=1
 fi
 cd "$ROOT" || exit 2
-[ -n "$REPORT" ] || REPORT="$ROOT/SECURITY_AUDIT_REPORT.md"
+OLD_REPORT=""   # the report's name and layout before 2.0.0: read once, for the dates that findings were first seen
+if [ -z "$REPORT" ]; then
+  REPORT="$ROOT/SECURITY_FINDINGS.md"
+  [ -f "$REPORT" ] || [ ! -f "$ROOT/SECURITY_AUDIT_REPORT.md" ] || OLD_REPORT="$ROOT/SECURITY_AUDIT_REPORT.md"
+fi
 OUT="$ROOT/.security-audit"
 mkdir -p "$OUT" && printf '*\n' > "$OUT/.gitignore"
 rm -f "$OUT"/*.json "$OUT"/*.log "$OUT"/*.txt 2>/dev/null
@@ -92,16 +96,16 @@ read_targets() { # read_targets < lines -> fills the targets array (bash 3.2 has
 changed_match() { grep -E "$1" "$CHANGED" 2>/dev/null; }
 
 # --- Result bookkeeping ------------------------------------------------------
-TOOLS_ROWS=""; TOOLS_RAN=""; FINDING_ROWS=""; NOTES=""
+RUNS=""; TOOLS_RAN=""; FINDING_ROWS=""; NOTES=""
 SCA="PASS"; SECRETS="PASS"; SAST="PASS"; IAC=""; BLOCKED=0
 SAST_EXT=" "   # file extensions that a code scanner really scanned
 
 md() { printf '%s' "$1" | tr '\n\r' '  ' | sed 's/|/\\|/g' | cut -c1-260; }
 add_tool()    { [[ "$3" == SKIPPED* || "$3" == UNAVAILABLE ]] || TOOLS_RAN+="$1"$'\n'
-                TOOLS_ROWS+="| $(md "$1") | \`$(md "${2//$ROOT\//}")\` | $3 |"$'\n'; }
+                RUNS+="- $(md "$1"), $3$([ "$2" = - ] || printf ': `%s`' "$(md "${2//$ROOT\//}")")"$'\n'; }
 # Accepted-risk register: .security-exceptions.tsv at the repo root, one per line:
-#   <finding id>\t<expiry YYYY-MM-DD>\t<ticket / PVR ref>\t<reason>
-# A finding whose Issue text contains an unexpired id is listed as Accepted and
+#   <finding id>\t<expiry YYYY-MM-DD>\t<ticket>\t<reason>
+# A finding whose Problem text contains an unexpired id is listed as Accepted and
 # does not fail the gate. Expired or malformed entries are ignored.
 EXC_FILE="$ROOT/.security-exceptions.tsv"; TODAY="$(date -u +%F)"
 ADV_RE='(CVE|GHSA|PYSEC|OSV|AVD|AWS|AZU|GCP|KSV|DS|GO|RUSTSEC)-[A-Za-z0-9-]+'
@@ -111,7 +115,7 @@ exception_one() { # exception_one ADVISORY_ID -> prints "ticket until date" if a
     [[ "$id" =~ ^${ADV_RE}$ ]] || continue          # advisory ids only
     [[ "$exp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || continue
     [[ "$exp" < "$TODAY" ]] && continue               # expired
-    [ -n "$tic" ] || continue                         # ticket / PVR ref required
+    [ -n "$tic" ] || continue                         # ticket required
     [ "$id" = "$1" ] && { echo "$tic until $exp"; return 0; }
   done < <(tr -d '\r' < "$EXC_FILE")
   return 1
@@ -127,11 +131,12 @@ exception_for() { # every advisory id in the issue text must be accepted
 slashes() { local p="${1//\\\\//}"; printf '%s' "${p//\\//}"; } # C:\repo\file -> C:/repo/file; jq's @tsv doubles each backslash
 CUR_CAT=""
 add_finding() { # SEV TOOL FILE LINE ISSUE FIX ; marks CUR_CAT as FAIL unless accepted
-  local sev="$1" file="$3" fix="$6" exc
+  local sev="$1" file="$3" fix="$6" line="" exc
+  case "$4" in ""|0|*[!0-9]*) ;; *) line=":$4" ;; esac
   if [ "$PLATFORM" = windows ]; then file="$(slashes "$file")"; file="${file#"$ROOT"/}"; file="${file#./}"; fi
   if [[ "$CUR_CAT" =~ ^(SCA|IAC)$ ]] && exc=$(exception_for "$5"); then sev="Accepted"; fix="Risk accepted: $exc"
   else [ -n "$CUR_CAT" ] && mark "$CUR_CAT" FAIL; fi
-  FINDING_ROWS+="| $sev | $(md "$2") | $(md "$file") | $4 | $(md "$5") | $(md "$fix") |"$'\n'
+  FINDING_ROWS+="| $sev | $(md "$file")$line | $(md "$5") | $(md "$fix") | $(md "$2") |"$'\n'
 }
 mark() { # mark CATEGORY STATUS  (FAIL beats PASS; UNAVAILABLE beats both)
   local cat="$1" st="$2" cur
@@ -216,7 +221,7 @@ IAC_FILES=$( {
 } 2>/dev/null | sed 's#^\./##' | sort -u )
 
 # =============================================================================
-# 1. Secret scan - gitleaks (all languages, mandatory)
+# 1. Credentials in files - gitleaks (always required)
 # =============================================================================
 if ! have gitleaks; then
   unavailable SECRETS gitleaks "not on PATH. Install it: $(install_hint gitleaks)."
@@ -236,7 +241,7 @@ else
         [ "$PLATFORM" = windows ] && f="$(slashes "$f")"
         f="${f#"$OUT"/snapshot/}"
         add_finding High gitleaks "$f" "$l" "Hardcoded secret ($r)" \
-          "Move to env var / secrets manager, add name to .env.example; rotate the credential"
+          "Ask its owner to revoke and reissue it; load the new one from a secrets manager or the environment"
       done < <(jq -r '.[] | [.File, (.StartLine|tostring), .RuleID] | @tsv' "$rep")
     else
       add_tool gitleaks "$shown" "ERROR (rc=$rc)"; mark SECRETS UNAVAILABLE
@@ -308,7 +313,7 @@ for d in $PY_DIRS; do
           while IFS=$'\t' read -r name ver ids fixes; do
             best=$(printf '%s\n' ${fixes//,/ } | sort -V | tail -1)
             add_finding Unrated pip-audit "$depfile" "-" "$name $ver: $ids" \
-              "$( [ -n "$best" ] && echo "Pin $name>=$best (check compatibility); else document and raise PVR" || echo "No fixed version: do not ship; document and raise PVR")"
+              "$( [ -n "$best" ] && echo "Pin $name>=$best (check compatibility); if that is not possible, hand over: ask the maintainer for a fix" || echo "No fixed release: do not ship it; hand over and ask the maintainer for a fix")"
           done < <(jq -r '.dependencies[] | select((.vulns|length)>0) | [.name, .version, ([.vulns[].id]|unique|join(" ")), ([.vulns[].fix_versions[]]|unique|join(","))] | @tsv' "$rep")
         fi
       else
@@ -334,7 +339,7 @@ for d in $PY_DIRS; do
       else
         add_tool bandit "$cmd" FINDINGS; CUR_CAT=SAST
         while IFS=$'\t' read -r sev f l id txt; do
-          f="${f#./}"; f="${f#./}"; add_finding "$(cap "$sev")" bandit "$f" "$l" "$id: $txt" "Fix per OWASP/CWE guidance in the secure coding standards"
+          f="${f#./}"; f="${f#./}"; add_finding "$(cap "$sev")" bandit "$f" "$l" "$id: $txt" "Repair the cause; the rule for this weakness is in the secure coding standards"
         done < <(jq -r '.results[] | [(.issue_severity|ascii_downcase), .filename, (.line_number|tostring), .test_id, .issue_text] | @tsv' "$rep")
       fi
     else
@@ -354,7 +359,7 @@ for d in $PY_DIRS; do
       else
         add_tool "ruff (S rules)" "$cmd" FINDINGS; CUR_CAT=SAST
         while IFS=$'\t' read -r f l code msg; do
-          add_finding Medium ruff "${f#"$ROOT"/}" "$l" "$code: $msg" "Fix, or justify with # noqa: $code and a [SECURITY-TRADEOFF] note"
+          add_finding Medium ruff "${f#"$ROOT"/}" "$l" "$code: $msg" "Repair it. If the developer agrees that it is safe: # noqa: $code and a security-exception note"
         done < <(jq -r '.[] | [.filename, (.location.row|tostring), .code, .message] | @tsv' "$rep")
       fi
     else
@@ -430,18 +435,18 @@ node_sca() { # node_sca DIR: audit the lockfile that covers DIR, once per lockfi
     npm) jq -e '.metadata.vulnerabilities' "$rep" >/dev/null 2>&1 && ok=1
       rows=$(jq -r --arg s "$SEV_RE" '.vulnerabilities // {} | to_entries[] | select(.value.severity|test($s)) |
         [.value.severity, (.key + " " + ([.value.via[] | objects | (.url // "" | split("/") | last)] | unique | join(" "))),
-         (if .value.fixAvailable==false then "No fix: document, raise PVR"
+         (if .value.fixAvailable==false then "No fixed release: hand over and ask the maintainer for a fix"
           elif (.value.fixAvailable|type)=="object" and .value.fixAvailable.isSemVerMajor then "Major upgrade needed: verify compatibility before fixing"
           else "npm audit fix (non-breaking)" end)] | @tsv' "$rep" 2>/dev/null) || ok=0 ;;
     yarn1) jq -es 'any(.[]; .type=="auditSummary")' "$rep" >/dev/null 2>&1 && ok=1
       rows=$(jq -r --arg s "$SEV_RE" 'select(.type=="auditAdvisory") | .data.advisory | select(.severity|test($s)) |
-        [.severity, "\(.module_name) \(.url // "" | split("/") | last)", "Upgrade to \(.patched_versions) (check compatibility), or document per policy"] | @tsv' "$rep" 2>/dev/null) || ok=0 ;;
+        [.severity, "\(.module_name) \(.url // "" | split("/") | last)", "Upgrade to \(.patched_versions) (check compatibility), or hand over"] | @tsv' "$rep" 2>/dev/null) || ok=0 ;;
     *) if jq -e '.advisories|type=="object"' "$rep" >/dev/null 2>&1; then ok=1 # pnpm, yarn 2/3
         rows=$(jq -r --arg s "$SEV_RE" '.advisories[] | select(.severity|test($s)) |
-          [.severity, "\(.module_name) \(.github_advisory_id // (.url // "" | split("/") | last))", "Upgrade to \(.patched_versions) (check compatibility), or document per policy"] | @tsv' "$rep" 2>/dev/null) || ok=0
+          [.severity, "\(.module_name) \(.github_advisory_id // (.url // "" | split("/") | last))", "Upgrade to \(.patched_versions) (check compatibility), or hand over"] | @tsv' "$rep" 2>/dev/null) || ok=0
       elif [ "$mgr" = yarn ]; then # yarn 4: one JSON object per line; deprecation notices have a text ID
         rows=$(jq -r --arg s "$SEV_RE" 'select(.children.ID|type=="number") | select(.children.Severity|test($s)) |
-          [.children.Severity, "\(.value) \(.children.URL // "" | split("/") | last)", "Vulnerable: \(.children["Vulnerable Versions"]). Upgrade (check compatibility), or document per policy"] | @tsv' "$rep" 2>/dev/null)
+          [.children.Severity, "\(.value) \(.children.URL // "" | split("/") | last)", "Vulnerable: \(.children["Vulnerable Versions"]). Upgrade (check compatibility), or hand over"] | @tsv' "$rep" 2>/dev/null)
         if [ $? -ne 0 ]; then ok=0
         elif [ $rc -eq 0 ] || jq -es 'length>0 and all(.[]; .children.ID)' "$rep" >/dev/null 2>&1; then ok=1; fi
       fi ;;
@@ -480,7 +485,7 @@ for d in $NODE_DIRS; do
     else
       add_tool eslint "$cmd" FINDINGS; CUR_CAT=SAST
       while IFS=$'\t' read -r f l rule msg; do
-        add_finding Medium eslint "${f#"$ROOT"/}" "$l" "$rule: $msg" "Fix, or justify with an inline disable + [SECURITY-TRADEOFF] note"
+        add_finding Medium eslint "${f#"$ROOT"/}" "$l" "$rule: $msg" "Repair it. If the developer agrees that it is safe: disable this rule on the line, with a security-exception note"
       done < <(jq -r '.[] | .filePath as $f | .messages[] | select((.ruleId // "")|test("^security/|^no-eval$|^no-implied-eval$|^no-new-func$")) | [$f, (.line|tostring), .ruleId, .message] | @tsv' "$rep")
     fi
   else
@@ -528,7 +533,7 @@ dc_result() { # dc_result TOOL CMD RC LOG REPORT... : findings only if a fresh r
     if [ -n "${rows//[[:space:]]/}" ]; then
       add_tool "$tool" "$cmd" FINDINGS; CUR_CAT=SCA
       while IFS=$'\t' read -r sev file cve; do
-        [ -n "$sev" ] && add_finding "$(cap "$sev")" "OWASP DC" "$file" "-" "$cve" "Upgrade if a safe version exists; else document and raise PVR"
+        [ -n "$sev" ] && add_finding "$(cap "$sev")" "OWASP DC" "$file" "-" "$cve" "Upgrade if a safe version exists; otherwise hand over and ask the maintainer for a fix"
       done <<< "$rows"
       return
     fi
@@ -565,7 +570,7 @@ for d in $MVN_DIRS; do
         l="${l#\[ERROR\] }"; sev="${l%%:*}"; l="${l#*: }"; type="${l##* }"
         file="$(printf '%s' "$l" | sed -nE 's/.* (At|at|In) ([^: ]+\.[a-z]+).*/\2/p')"
         line="$(printf '%s' "$l" | sed -nE 's/.*:\[lines? ([0-9-]+)\].*/\1/p')"
-        add_finding "$sev" spotbugs "${file:-$d}" "${line:--}" "$type: $(printf '%s' "$l" | sed -E 's/ \[[^]]*\] (At|In|Obligation) .*//')" "Fix per secure coding standards (secure coding standards)"
+        add_finding "$sev" spotbugs "${file:-$d}" "${line:--}" "$type: $(printf '%s' "$l" | sed -E 's/ \[[^]]*\] (At|In|Obligation) .*//')" "Repair the cause; the rule for this weakness is in the secure coding standards"
       done < <(grep -E '^\[ERROR\] (High|Medium): ' "$log")
     else
       add_finding Medium spotbugs "$d" "-" "Build or SpotBugs failure (see .security-audit/$tag-spotbugs.log)" "Fix the build; SpotBugs needs compiled classes"
@@ -594,7 +599,7 @@ for d in $GRADLE_DIRS; do
       sev=Medium; [ "${l%% *}" = H ] && sev=High
       file="$(printf '%s' "$l" | sed -nE 's/.* (At|at) ([^: ]+):\[lines? [0-9-]+\].*/\2/p')"
       line="$(printf '%s' "$l" | sed -nE 's/.*:\[lines? ([0-9-]+)\].*/\1/p')"
-      add_finding "$sev" spotbugs "${file:-$d}" "${line:--}" "$(printf '%s' "$l" | sed -E 's/^[HM] [A-Z] //; s/  (At|Obligation) .*//')" "Fix per secure coding standards (secure coding standards)"
+      add_finding "$sev" spotbugs "${file:-$d}" "${line:--}" "$(printf '%s' "$l" | sed -E 's/^[HM] [A-Z] //; s/  (At|Obligation) .*//')" "Repair the cause; the rule for this weakness is in the secure coding standards"
     done < <(grep -E '^[HM] [A-Z] [A-Za-z0-9_]+: ' "$log")
   else
     add_tool "SpotBugs + FindSecBugs" "$cmd" "ERROR (rc=$rc)"; mark SAST UNAVAILABLE
@@ -640,7 +645,7 @@ if [ -n "$OTHER_LOCKS" ] && other_in_scope; then
       add_tool "trivy fs" "$cmd" FINDINGS
       while IFS=$'\t' read -r sev f issue fixes; do
         if [ -n "$fixes" ]; then fix="Upgrade to $fixes or later (the highest fixed version listed) and update the lockfile"
-        else fix="No fixed version: document it and track the advisory"; fi
+        else fix="No fixed release: hand over and track the advisory"; fi
         add_finding "$(cap "$sev")" trivy "$f" "-" "$issue" "$fix"
       done <<< "$rows"
     fi
@@ -688,7 +693,7 @@ if [ -n "$IAC_FILES" ] && iac_in_scope; then
     if [ -n "$n" ] && [ "$n" -gt 0 ]; then
       add_tool "trivy config" "$cmd" FINDINGS
       while IFS=$'\t' read -r sev f l id title; do
-        add_finding "$(cap "$sev")" trivy "$f" "$l" "$id: $title" "Fix the resource, or document an accepted risk"
+        add_finding "$(cap "$sev")" trivy "$f" "$l" "$id: $title" "Repair the resource, or ask a reviewer to accept the risk"
       done < <(jq -r '.Results[]? | .Target as $t | .Misconfigurations[]? | [(.Severity|ascii_downcase), $t,
                 ((.CauseMetadata.StartLine // "-")|tostring), (.ID // .AVDID), .Title] | @tsv' "$rep")
     elif [ $rc -eq 0 ] && [ -n "$n" ]; then
@@ -773,7 +778,7 @@ elif [ -n "$SG_FILES" ]; then
       fi
       kept=1
       if [ "$sev" = "low" ]; then CUR_CAT=""; else CUR_CAT=SEMGREP; fi
-      add_finding "$(cap "$sev")" semgrep "$f" "$l" "$id: $msg" "Fix it. If it is a false positive, say why; a nosemgrep comment with a [SECURITY-TRADEOFF] note needs the developer's agreement"
+      add_finding "$(cap "$sev")" semgrep "$f" "$l" "$id: $msg" "Fix it. If it is a false positive, say why; nosemgrep with a security-exception note needs the developer's agreement"
     done <<< "$rows"
     CUR_CAT=""
     if [ $kept -eq 1 ]; then add_tool semgrep "$cmd" FINDINGS; else add_tool semgrep "$cmd" PASS; fi
@@ -850,7 +855,7 @@ if [ "$SCOPE" = "full" ]; then
       sq_api "/api/hotspots/search?projectKey=$SQ_KEY&status=TO_REVIEW&ps=500" > "$OUT/sonarqube-hotspots.json"
       CUR_CAT=""   # issues are listed; the quality gate decides pass or fail
       if [ "$gate" = "OK" ]; then sq_fix="Listed for review; the SonarQube quality gate passed"
-      else sq_fix="Fix it, or document it; the SonarQube quality gate failed"; fi
+      else sq_fix="Repair it or hand it over; the SonarQube quality gate failed"; fi
       while IFS=$'\t' read -r sev f l id msg; do
         add_finding "$sev" sonarqube "$f" "$l" "$id: $msg" "$sq_fix"
       done < <(jq -r '.issues[]? | [({"BLOCKER":"Critical","CRITICAL":"High","MAJOR":"Medium"}[.severity // ""] // "Low"),
@@ -872,10 +877,10 @@ fi
 # =============================================================================
 # Fix-by dates (full scope only)
 #   SECURE_CODING_FIX_DAYS, for example "critical=7,high=30,medium=60,low=90,secret=1", holds the days that the
-#   agency sets (SSP ST-5 and SD-6). A finding that the previous report has too keeps its Found date. A late finding
+#   agency sets (SSP ST-5 and SD-6). A finding that the previous report has too keeps its First seen date. A late finding
 #   is marked OVERDUE; the dates never change the result.
 # =============================================================================
-fix_dates() { # fix_dates < finding rows -> the same rows with Found and Fix by
+fix_dates() { # fix_dates PREVIOUS_REPORT < finding rows -> the same rows with Fix by and First seen
   awk -v today="$TODAY" -v limits="$FIX_LIMITS" '
     function days(s,  y, m, d) { # days since a fixed date
       y = substr(s, 1, 4) + 0; m = substr(s, 6, 2) + 0; d = substr(s, 9, 2) + 0
@@ -890,25 +895,31 @@ fix_dates() { # fix_dates < finding rows -> the same rows with Found and Fix by
       if (m > 12) { m -= 12; y++ }
       return sprintf("%04d-%02d-%02d", y, m, r)
     }
+    function place(s) { sub(/:[0-9]+$/, "", s); return s }   # without the line number, which moves with every edit
     function cells(line) { gsub(/\\\|/, "\001", line); return split(line, c, / *\| */) }
     BEGIN { n = split(limits, p, ","); for (i = 1; i <= n; i++) { split(p[i], kv, "="); limit[kv[1]] = kv[2] } }
     { sub(/\r$/, "") }
     !/^\| / { next }
-    { n = cells($0); key = c[3] SUBSEP c[4] SUBSEP c[6] }
+    /^\| Severity / { old = 1 }   # the layout before 2.0.0: severity, tool, file, line, issue, fix, found, fix by
+    /^\| Risk / { old = 0 }
+    { n = cells($0) }
     FILENAME != "-" {   # the previous report
-      f = c[n - 2]
-      if (n >= 10 && f ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ && f <= today && (!(key in found) || f < found[key])) found[key] = f
+      if (old) { key = c[3] SUBSEP c[4] SUBSEP c[6]; f = c[n - 2] }
+      else { key = c[n - 2] SUBSEP place(c[4]) SUBSEP c[5]; f = c[n - 1] }
+      if (n >= 9 && f ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ && f <= today && (!(key in found) || f < found[key])) found[key] = f
       next
     }
     {
+      key = c[n - 1] SUBSEP place(c[3]) SUBSEP c[4]
       f = (key in found) ? found[key] : today
-      sev = (c[3] == "gitleaks") ? "secret" : (c[2] == "Unrated") ? "high" : tolower(c[2])
+      sev = (c[2] == "Accepted") ? "" : (c[n - 1] == "gitleaks") ? "secret" : (c[2] == "Unrated") ? "high" : tolower(c[2])
       by = (sev in limit) ? date(days(f) + limit[sev]) : "-"
       if (by != "-" && by < today) by = by " OVERDUE"
-      print $0 " " f " | " by " |"
+      sub(/^\| [A-Za-z]+ \|/, "& " by " |"); print $0 " " f " |"
     }' "$1" -
 }
-FINDINGS="$(printf '%s' "$FINDING_ROWS" | awk '!seen[$0]++')"
+FINDINGS="$(printf '%s' "$FINDING_ROWS" | awk 'BEGIN { split("Critical High Unrated Medium Low Accepted", r, " "); for (i in r) rank[r[i]] = i }
+  !seen[$0]++ { print rank[$2] "\t" $0 }' | sort -s -n -k1,1 | cut -f2-)"   # most serious first
 if [ "$SCOPE" = "full" ] && [ -n "$FINDINGS" ]; then
   FIX_LIMITS=""; DEFAULTED=""
   for kv in critical=15 high=30 medium=90 low=180 secret=1; do
@@ -916,15 +927,18 @@ if [ "$SCOPE" = "full" ] && [ -n "$FINDINGS" ]; then
     [ -n "$v" ] || { v="${kv#*=}"; DEFAULTED+="${DEFAULTED:+, }${kv%=*}"; }
     FIX_LIMITS+="${FIX_LIMITS:+,}${kv%=*}=$v"
   done
-  PREV="$REPORT"; [ -f "$PREV" ] || PREV=/dev/null
+  PREV="${OLD_REPORT:-$REPORT}"; [ -f "$PREV" ] || PREV=/dev/null
   FINDINGS="$(printf '%s\n' "$FINDINGS" | fix_dates "$PREV")"
-  NOTES+="- **Fix by** = Found + days: ${FIX_LIMITS//,/, } (unrated counts as high).${DEFAULTED:+ Plugin defaults, not the values of your agency, for: $DEFAULTED. Set SECURE_CODING_FIX_DAYS.}"$'\n'
-  n=$(grep -c ' OVERDUE |$' <<< "$FINDINGS")
+  NOTES+="- **Fix by** = First seen + days: ${FIX_LIMITS//,/, } (unrated counts as high).${DEFAULTED:+ Plugin defaults, not the values of your agency, for: $DEFAULTED. Set SECURE_CODING_FIX_DAYS.}"$'\n'
+  n=$(grep -cE '^\| [A-Za-z]+ \| [0-9-]+ OVERDUE \|' <<< "$FINDINGS")
   [ "$n" -gt 0 ] && NOTES+="- **OVERDUE: $n finding(s) are past their fix-by date.** Fix them, or get the risk accepted."$'\n'
 fi
 
+[ -n "$OLD_REPORT" ] && NOTES+="- **This file replaces SECURITY_AUDIT_REPORT.md** from version 2.0.0. First seen dates were carried over, so you can delete the old file."$'\n'
+
 # =============================================================================
-# Report
+# Report: the answer, then what to do, then what the answer rests on.
+# hook-stop.sh reads the finding rows and the notes: change both together.
 # =============================================================================
 [ -n "$PY_DIRS$NODE_DIRS$MVN_DIRS$GRADLE_DIRS$OTHER_LOCKS" ] || NOTES+="- No Python, Node.js, Java or other lockfile-based project detected; no dependency audit or language-specific scanner ran."$'\n'
 # PASS only for a check that ran.
@@ -940,45 +954,46 @@ for v in "$SCA" "$SECRETS" "${SAST%% *}" "$IAC" "$SEMGREP" "$SONAR"; do
 done
 [ "$BLOCKED" -eq 1 ] && OVERALL="BLOCKED"
 
+OPEN="$(grep -v '^| Accepted ' <<< "$FINDINGS" | grep '^|')"; ACCEPTED="$(grep '^| Accepted ' <<< "$FINDINGS")"
+count() { grep -c '^|' <<< "$1"; }
+findings_table() { # findings_table ROWS
+  if [ "$SCOPE" = full ]; then
+    echo "| Risk | Fix by | Where | Problem | Next step | Scanner | First seen |"; echo "|---|---|---|---|---|---|---|"
+  else echo "| Risk | Where | Problem | Next step | Scanner |"; echo "|---|---|---|---|---|"; fi
+  printf '%s\n' "$1"
+}
 {
-  echo "# Security Audit Report"
+  echo "# Security gate: $OVERALL"
   echo
-  echo "_Scope: ${SCOPE}$( [ "$FAST" -eq 1 ] && echo ', fast' ) · $(date -u +%Y-%m-%dT%H:%MZ) · $( [ "$IS_GIT" -eq 1 ] && git rev-parse --short HEAD 2>/dev/null || echo 'no git')_"
-  echo
-  echo "## Summary"
-  echo "| Item | Status |"
-  echo "|------|--------|"
-  echo "| Dependency Audit | $SCA |"
-  echo "| Secret Scan | $SECRETS |"
-  echo "| SAST | $SAST |"
-  [ -n "$IAC" ] && echo "| IaC | $IAC |"
-  [ -n "$SEMGREP" ] && echo "| Semgrep | $SEMGREP |"
-  [ -n "$SONAR" ] && echo "| SonarQube | $SONAR |"
-  echo "| Overall | $OVERALL |"
-  echo
-  echo "## Tools Run"
-  echo "| Tool | Command | Result |"
-  echo "|------|---------|--------|"
-  printf '%s' "$TOOLS_ROWS"
-  echo
-  echo "## Findings"
-  if [ -z "$FINDINGS" ]; then
-    echo "No findings detected."
-  else
-    if [ "$SCOPE" = "full" ]; then x=" Found | Fix by |"; y="-------|--------|"; else x=""; y=""; fi
-    echo "| Severity | Tool | File | Line | Issue | Recommended Fix |$x"
-    echo "|----------|------|------|------|-------|-----------------|$y"
-    printf '%s\n' "$FINDINGS"
-  fi
-  if [ -n "$NOTES" ]; then echo; printf '%s' "$NOTES"; fi
-  echo
-  echo "## Final Status"
   case "$OVERALL" in
-    PASS)    if [ -n "$UNSCANNED" ]; then echo "PASS, except that no scanner checked the code in $UNSCANNED files (see notes)."
-             else echo "PASS: all required security checks passed."; fi ;;
-    FAIL)    echo "FAIL: blocked by findings above. Fix or document each one before commit." ;;
-    BLOCKED) echo "BLOCKED: a required tool could not run (see notes). The gate fails closed." ;;
+    PASS)    if [ -n "$UNSCANNED" ]; then echo "Nothing here stops a commit, but no scanner read the $UNSCANNED files."
+             else echo "Nothing here stops a commit."; fi ;;
+    FAIL)    echo "Commits by Claude stay blocked until the open findings are repaired, or accepted by a person." ;;
+    BLOCKED) echo "A required scanner could not run, so this is not a result. The notes say what to install or repair." ;;
   esac
+  echo
+  echo "$(count "$OPEN") open, $(count "$ACCEPTED") accepted. Scanned: $SCOPE$( [ "$FAST" -eq 1 ] && echo ', without Java builds' ), $( [ "$IS_GIT" -eq 1 ] && git rev-parse --short HEAD 2>/dev/null || echo 'no commit' ), $(date -u +%Y-%m-%dT%H:%MZ)."
+  echo
+  echo "## Open findings"
+  echo
+  if [ -n "$OPEN" ]; then findings_table "$OPEN"; else echo "None."; fi
+  if [ -n "$ACCEPTED" ]; then echo; echo "## Accepted by a person"; echo; findings_table "$ACCEPTED"; fi
+  if [ -n "$NOTES" ]; then echo; echo "## Notes on this run"; echo; printf '%s' "$NOTES"; fi
+  echo
+  echo "## What the result rests on"
+  echo
+  echo "| Checked | Outcome |"
+  echo "|---|---|"
+  echo "| Credentials in files | $SECRETS |"
+  echo "| Third-party packages | $SCA |"
+  [ -n "$SEMGREP" ] && echo "| Code, all languages (Semgrep) | $SEMGREP |"
+  echo "| Code, language scanners | $SAST |"
+  [ -n "$IAC" ] && echo "| Infrastructure files | $IAC |"
+  [ -n "$SONAR" ] && echo "| SonarQube quality gate | $SONAR |"
+  echo
+  echo "Scanner runs:"
+  echo
+  printf '%s' "$RUNS"
 } > "$REPORT"
 
 echo "Security gate: $OVERALL (dependency audit $SCA, secrets $SECRETS, SAST $SAST$( [ -n "$IAC" ] && echo ", IaC $IAC")$( [ -n "$SEMGREP" ] && echo ", Semgrep $SEMGREP")$( [ -n "$SONAR" ] && echo ", SonarQube $SONAR")). Report: ${REPORT#"$ROOT"/}"

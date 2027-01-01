@@ -46,7 +46,7 @@ The plugin has no server and no telemetry of its own. The tools that it starts m
 - **Audit log:** one line per tool call in `~/.secure-coding/audit`, readable only by you and kept for 90 days. It holds commands, file
   paths, web addresses and search queries, blocked actions, your user name and the computer name. It does not hold your
   prompts, Claude's answers, command output or file contents. Secrets are masked by pattern matching, which can miss some.
-- **Scan results:** `.security-audit/` in the repository, which git ignores. The full audit also writes `SECURITY_AUDIT_REPORT.md`.
+- **Scan results:** `.security-audit/` in the repository, which git ignores. The full audit also writes `SECURITY_FINDINGS.md`.
 - **Architecture skill:** documents and a diagram in `docs/`. They describe weaknesses, so keep them in a private repository.
 
 Uninstalling the plugin leaves these files. Delete them yourself if you no longer need them.

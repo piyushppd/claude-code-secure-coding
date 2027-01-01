@@ -4,7 +4,7 @@ brew "jq"
 brew "git"
 brew "gitleaks"
 brew "uv"          # then: uv tool install pip-audit && uv tool install bandit && uv tool install ruff && uv tool install semgrep
-brew "node"        # npm audit is built in; ESLint + eslint-plugin-security are per-project devDependencies
+brew "node"        # includes npm audit; each project adds ESLint and its security plugin as devDependencies
 brew "openjdk@21"  # Java projects only
 brew "maven"       # Java projects only
 brew "gradle"      # Java projects only (if the project has no ./gradlew)

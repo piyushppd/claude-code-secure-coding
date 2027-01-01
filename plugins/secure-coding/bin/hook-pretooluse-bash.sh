@@ -52,7 +52,7 @@ if [ "$TOOL" = PowerShell ] || [[ "$C" =~ (powershell|pwsh) ]]; then
   check "(-Verb${S}+[\"']?RunAs|(^|[;&|({\"']${S}*)(runas|gsudo)(\.exe)?${S})" \
     "privilege escalation is not allowed for the coding agent."
   WRITERS="$WRITERS|del|erase|rd|rmdir|ri|mi|ci|ni|sc|ac|clc|rni|ren|move|copy|(Remove|Move|Copy|Rename|New|Clear|Set)-(Item|Content)|Add-Content|Out-File|Tee-Object"
-  RE_PROTECTED='(\.claude(/|\\)(settings(\.local)?\.json|plugins)|\.security-audit|SECURITY_AUDIT_REPORT\.md|\.security-exceptions\.tsv|\.gitleaks\.toml|\.gitleaksignore|\.semgrepignore|\.trivyignore|architecture-baseline\.json)'
+  RE_PROTECTED='(\.claude(/|\\)(settings(\.local)?\.json|plugins)|\.security-audit|SECURITY_(FINDINGS|AUDIT_REPORT)\.md|\.security-exceptions\.tsv|\.gitleaks\.toml|\.gitleaksignore|\.semgrepignore|\.trivyignore|architecture-baseline\.json)'
   [[ "$C" =~ $RE_PROTECTED ]] && check "IO\.File\]::(Write|Append|Delete|Move|Copy|Replace|Create)" \
     "protected security files are not changed through the shell. Ask a human."
 fi
@@ -78,9 +78,9 @@ if [[ "$C" =~ \.claude(/|\\)(settings(\.local)?\.json|plugins) ]]; then
   check "(${START}(${WRITERS})${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*\.claude)" \
     "Claude Code settings and installed plugins are not changed through the shell. Ask a human."
 fi
-if [[ "$C" =~ (\.security-audit|SECURITY_AUDIT_REPORT\.md|\.security-exceptions\.tsv|\.gitleaks\.toml|\.gitleaksignore|\.semgrepignore|\.trivyignore) ]]; then
-  check "(${START}(${WRITERS})${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*(\.security-audit|SECURITY_AUDIT_REPORT|security-exceptions|gitleaks|semgrepignore|trivyignore))" \
-    "security reports, the exceptions register and scanner config are not changed through the shell. Record findings in SECURITY_AUDIT_REPORT.md with the Edit tool; exceptions are added by a human reviewer."
+if [[ "$C" =~ (\.security-audit|SECURITY_(FINDINGS|AUDIT_REPORT)\.md|\.security-exceptions\.tsv|\.gitleaks\.toml|\.gitleaksignore|\.semgrepignore|\.trivyignore) ]]; then
+  check "(${START}(${WRITERS})${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*(\.security-audit|SECURITY_(FINDINGS|AUDIT_REPORT)|security-exceptions|gitleaks|semgrepignore|trivyignore))" \
+    "security reports, the exceptions register and scanner config are not changed through the shell. Record findings in SECURITY_FINDINGS.md with the Edit tool; exceptions are added by a human reviewer."
 fi
 if [[ "$C" =~ architecture-baseline\.json ]]; then
   check "(${START}(git${S}+)?(${WRITERS})${S}|sed${S}+-i|>{1,2}${S}*[^[:space:]&]*architecture-baseline)" \
@@ -121,7 +121,7 @@ if [[ "$C" =~ $RE_COMMIT ]]; then
   RC=$?
   GUARD=commit-gate
   if [ $RC -ne 0 ]; then
-    deny "Security commit gate: $SUMMARY. Read .security-audit/gate-report.md, fix each finding at its cause, then retry the commit. If one looks like a false positive, do not suppress it: record it in SECURITY_AUDIT_REPORT.md and ask the developer, who decides."
+    deny "Security commit gate: $SUMMARY. Read .security-audit/gate-report.md, fix each finding at its cause, then retry the commit. If one looks like a false positive, do not suppress it: record it in SECURITY_FINDINGS.md and ask the developer, who decides."
   fi
   audit_event commit-allowed commit-gate "$SUMMARY"
   NOSEM="$(sed -n 's/^- \*\*\(New scanner suppressions.*\)$/\1/p' "$ROOT/.security-audit/gate-report.md" 2>/dev/null | tr -d '*')"
