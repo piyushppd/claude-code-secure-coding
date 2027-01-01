@@ -26,6 +26,7 @@ The script never installs anything. It detects Python, Node.js and Java (Maven a
 sub-project of a monorepo. Trivy checks IaC (Terraform, Dockerfiles, Kubernetes/Helm, CloudFormation) and the
 dependency lockfiles of other ecosystems (Go, Rust, .NET, Ruby, PHP, Dart, Swift, Elixir). It writes:
 - `SECURITY_AUDIT_REPORT.md` (Summary, Tools Run, Findings, Final Status);
+- `.security-audit/sbom.cdx.json`, a CycloneDX software bill of materials, when Trivy is installed and dependency versions are locked;
 - raw tool output in `.security-audit/` (git-ignored) for details.
 
 Exit code 0 = PASS, 1 = FAIL (findings), 2 = BLOCKED (a required tool is unavailable).
@@ -96,6 +97,8 @@ source files to Claude too; add the flag only when the user agrees.
 After fixing, run the script again so the report reflects the final state. Then edit `SECURITY_AUDIT_REPORT.md`
 only to complete the **Recommended Fix** column of document-only findings with the decision and next action, for example:
 `Document only: no patched version. Raise PVR with vendor; track in <ticket>. Do not ship to UAT/Prod until resolved.`
+Do not change the **Found** and **Fix by** columns: the next run reads the Found dates from this report. The days per severity are the agency's
+to set (`SECURE_CODING_FIX_DAYS`); if the notes say that defaults were used, tell the user.
 Keep the report's sections exactly as generated (Summary, Tools Run, Findings, Final Status). Keep it concise: no long
 prose and no copy of the chat.
 
@@ -105,6 +108,7 @@ prose and no copy of the chat.
 - List `uncertain` triage findings on their own, with what each one needs; do not fold them into the other groups.
 - Otherwise list, in a short table: what you fixed, what is documented and needs a human (rotation, PVR, architecture
   decision, exception approval), and what still blocks the commit.
+- List every finding marked `OVERDUE` first.
 - If the report says that no scanner checked some files, say so, even when the result is PASS.
 
 Remember that this audit is the developer-side layer only. SonarQube, Trivy in CodeBuild, Dependabot, GitHub secret

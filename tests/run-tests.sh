@@ -167,8 +167,10 @@ echo "# iac (trivy config)"
 stub trivy '
 echo "$@" >> "$TV_DIR/argv"; mode="$1"; out=""; args=("$@")
 for ((i=0;i<${#args[@]};i++)); do [ "${args[$i]}" = --output ] && out="${args[$((i+1))]}"; done
+case "$*" in *cyclonedx*) mode=sbom ;; esac
 [ -f "$TV_DIR/$mode.json" ] && cp "$TV_DIR/$mode.json" "$out"
 exit "$(cat "$TV_DIR/$mode.rc" 2>/dev/null || echo 0)"'
+SG_BAD_DATES='{"results":[{"check_id":"a.b","path":"app.py","start":{"line":3},"extra":{"severity":"ERROR","message":"a | b"}}],"errors":[]}'
 export TV_DIR="$T/tv"; mkdir -p "$TV_DIR"; : > "$TV_DIR/argv"
 TV_CLEAN='{"Results":[{"Target":"Dockerfile","Class":"config","Type":"dockerfile"}]}'
 TV_BAD='{"Results":[{"Target":"Dockerfile","Class":"config","Type":"dockerfile","Misconfigurations":[{"ID":"DS-0002","Title":"Image user should not be root","Severity":"HIGH","CauseMetadata":{}}]},{"Target":"k8s/web.yaml","Class":"config","Type":"kubernetes","Misconfigurations":[{"ID":"KSV-0012","Title":"Runs as root user","Severity":"MEDIUM","CauseMetadata":{"StartLine":9}}]}]}'
@@ -210,6 +212,28 @@ rm -f "$TV_DIR/fs.json"; echo 1 > "$TV_DIR/fs.rc"; audit full; ok "go: trivy err
 echo x >> README.md; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "go: not run when no lockfile changed" 0 "$RC"
 touch go.sum; SECURITY_AUDIT_HIDE_TOOLS=trivy audit changed; ok "go: runs when go.sum changed" 2 "$RC"
 new_repo rust; touch Cargo.lock; SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "rust: Cargo.lock detected" 2 "$RC"
+
+echo "# sbom"
+new_repo sbom; echo 'x==1' > requirements.txt; for t in pip-audit bandit ruff; do cp "$UVHOME/.local/bin/$t" "$STUB/$t"; done
+tv sbom '{"bomFormat":"CycloneDX","components":[{"type":"library"},{"type":"library"},{"type":"application"}]}' 0
+audit full; ok "sbom: does not change the result" 0 "$RC"; has "sbom: noted, with the number of packages" 'SBOM.*sbom.cdx.json \(CycloneDX, 2 packages\)' "$REP"
+tv sbom '{"bomFormat":"CycloneDX","components":[]}' 0; audit full; has "sbom: nothing locked is not an SBOM" 'SBOM not written.*Commit a lockfile' "$REP"; ok "sbom: and no file is left" no "$([ -e .security-audit/sbom.cdx.json ] && echo yes || echo no)"
+rm "$TV_DIR/sbom.json"; echo 1 > "$TV_DIR/sbom.rc"; audit full; ok "sbom: a failure does not block" 0 "$RC"; has "sbom: a failure is noted" 'SBOM not written.*trivy failed' "$REP"
+SECURITY_AUDIT_HIDE_TOOLS=trivy audit full; ok "sbom: trivy stays optional" 0 "$RC"; has "sbom: missing trivy is noted" 'SBOM not written.*not installed' "$REP"
+rm "$STUB/pip-audit" "$STUB/bandit" "$STUB/ruff"
+
+echo "# fix-by dates"
+day() { jq -nr --arg n "$1" 'now + ($n | tonumber) * 86400 | strftime("%Y-%m-%d")' | tr -d '\r'; }   # day OFFSET
+new_repo dates; echo PLANTED_SECRET > s.txt; echo "$SG_BAD_DATES" > "$SG_DIR/out.json"; echo 'x=1' > app.py
+audit full; has "dates: default days" "\\| semgrep \\| app.py .*\\| $(day 0) \\| $(day 30) \\|\$" "$REP"; has "dates: secret" "\\| gitleaks \\| s.txt .*\\| $(day 0) \\| $(day 1) \\|\$" "$REP"
+has "dates: defaults are marked" 'Plugin defaults, not the values of your agency, for: critical, high, medium, low, secret' "$REP"
+sed "s/| $(day 0) | $(day 30) |/| $(day -40) | x |/; s/| 3 | a.b/| 9 | a.b/" "$REP" > "$T/r"; cp "$T/r" "$REP"
+SECURE_CODING_FIX_DAYS='high=30, secret=0' audit full; has "dates: Found is kept when the line moves, and late is marked" "\\| $(day -40) \\| $(day -10) OVERDUE \\|\$" "$REP"; has "dates: overdue is noted" 'OVERDUE: 1 finding' "$REP"
+has "dates: only the missing values are defaults" 'agency, for: critical, medium, low\.' "$REP"
+SECURE_CODING_FIX_DAYS='high=60,x' audit full; has "dates: new days apply to the old date" "\\| $(day -40) \\| $(day 20) \\|\$" "$REP"
+sed "s/| $(day -40) |/| $(day 400) |/" "$REP" > "$T/r"; cp "$T/r" "$REP"; audit full; has "dates: a date in the future is ignored" "\\| semgrep .*\\| $(day 0) \\| $(day 30) \\|\$" "$REP"
+audit changed; ok "dates: not in the gate report" 0 "$(grep -c 'Fix by' "$REP")"
+rm "$SG_DIR/out.json"
 
 echo "# semgrep"
 SG_BAD='{"results":[{"check_id":"python.lang.security.audit.subprocess-shell-true","path":"app.py","start":{"line":3},"extra":{"severity":"ERROR","message":"shell=True\nis dangerous"}}],"errors":[]}'
@@ -326,7 +350,51 @@ allow~Remove-Item build -Recurse
 allow~git push origin feature
 CASES
 
+echo "# push warning"
+new_repo push; git branch -M main; PR="$R"
+warn() { # warn COMMAND -> allow | warn BRANCH | deny
+  local out; out="$(MSYS2_ARG_CONV_EXCL='*' jq -n --arg t "${HOOK_TOOL:-Bash}" --arg c "$1" --arg d "$(native "$PR")" '{tool_name:$t,cwd:$d,tool_input:{command:$c}}' \
+    | CLAUDE_PROJECT_DIR="$PR" "$BASH_UNDER_TEST" "$BIN/hook-pretooluse-bash.sh" 2>"$T/err")"
+  [ -s "$T/err" ] && { cat "$T/err"; return; }
+  [ -n "$out" ] || { echo allow; return; }
+  jq -r 'if .hookSpecificOutput.permissionDecision then .hookSpecificOutput.permissionDecision
+    elif (.hookSpecificOutput.additionalContext | contains("default branch")) then "warn " + (.systemMessage | capture("straight to (?<b>[^,]*),").b) else "?" end' <<< "$out" | tr -d '\r'
+}
+pushes() { while IFS='~' read -r want cmd; do ok "push from $1: $cmd" "$want" "$(warn "$cmd")"; done; }
+pushes main <<'CASES'
+warn main~git push
+warn main~git push -u origin main
+warn main~git push origin HEAD 2>&1 | tail -5
+warn main~git push origin feature:main
+warn main~git push origin +refs/heads/x:refs/heads/main
+warn main~git push -o ci.skip origin HEAD
+warn main~git push --all origin
+warn main~npm test && git -c a.b=c push origin "main"
+warn main~git push origin feature && git push origin main
+warn main~git commit -m x && git push
+allow~git push origin feature
+allow~git push origin main:feature
+allow~git push --dry-run origin main
+allow~git stash push -m main
+allow~git switch -c feature && git push -u origin HEAD
+allow~git log origin/main
+deny~git push --force origin main
+CASES
+ok "push from main: PowerShell" "warn main" "$(HOOK_TOOL=PowerShell warn 'git.exe push origin main')"
+ok "push: warning turned off" allow "$(SECURE_CODING_PUSH_WARNING=off warn 'git push origin main')"
+git checkout -q -b work; pushes work <<'CASES'
+allow~git push
+allow~git push -u origin HEAD
+warn main~git checkout main && git merge work && git push
+warn master~git push origin master
+CASES
+git update-ref refs/remotes/origin/trunk HEAD; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk; pushes work <<'CASES'
+warn trunk~git push origin HEAD:trunk
+allow~git push origin main
+CASES
+
 echo "# commit gate"
+R="$T/guard"; cd "$R" || exit 1
 ok "clean commit allowed" allow "$(hook 'git commit -m x')"
 echo PLANTED_SECRET > leak.txt
 while IFS= read -r cmd; do ok "gate: $cmd" deny "$(hook "$cmd")"; done <<'CASES'
@@ -397,6 +465,9 @@ ok "standards loaded" yes "$(printf '%s' "$SS_OUT" | grep -q '^# Secure coding s
 [ -e /opt/homebrew/bin/semgrep ] || [ -e /usr/local/bin/semgrep ] ||   # found there by platform.sh on a developer's Mac
 ok "missing Semgrep is announced" yes "$(printf '%s' "$SS_OUT" | grep -q "missing:.* semgrep.*uv tool install .*semgrep" && echo yes)"
 ok "but not when it is turned off" 0 "$(SECURE_CODING_SEMGREP=off PATH="/usr/bin:/bin" HOME=/nonexistent "$BASH_UNDER_TEST" "$BIN/session-start.sh" </dev/null | grep -c "missing:.*semgrep")"
+ok "agency values: defaults are marked" 2 "$(printf '%s' "$SS_OUT" | grep -cE '(15 characters|12 hours) \(plugin default\)')"
+ok "agency values: used when set" yes "$(SECURE_CODING_PASSWORD_MIN=12 SECURE_CODING_SESSION_HOURS=8 "$BASH_UNDER_TEST" "$BIN/session-start.sh" </dev/null | tr '\n' ' ' | grep -q 'length 12 characters;.*after 8 hours\.' && echo yes)"
+ok "agency values: anything but a number is ignored" 0 "$(SECURE_CODING_PASSWORD_MIN='1/;x' "$BASH_UNDER_TEST" "$BIN/session-start.sh" </dev/null | grep -cE '@PASS|@SESS|1/;x')"
 ok "standards fit inline (<9800 chars, with tool warning)" yes "$([ "$(printf '%s' "$SS_OUT" | wc -m)" -lt 9800 ] && echo yes)"
 
 echo "# file guard"

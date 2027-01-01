@@ -648,6 +648,23 @@ if [ -n "$OTHER_LOCKS" ] && other_in_scope; then
   CUR_CAT=""
 fi
 
+# --- Software bill of materials (full scope only). An output, not a check: it never changes the result.
+if [ "$SCOPE" = "full" ] && [ -n "$PY_DIRS$NODE_DIRS$MVN_DIRS$GRADLE_DIRS$OTHER_LOCKS" ]; then
+  if ! have trivy; then
+    NOTES+="- **SBOM not written** (optional): trivy is not installed ($(install_hint trivy))."$'\n'
+  else
+    rep=".security-audit/sbom.cdx.json"
+    trivy fs --config .security-audit/trivy.yaml --ignorefile .security-audit/trivyignore --skip-version-check --disable-telemetry \
+      --skip-dirs '**/node_modules,**/.venv,**/.terraform,.security-audit' --format cyclonedx --output "$rep" . >"$OUT/sbom.log" 2>&1
+    n=$(jq 'select(.bomFormat == "CycloneDX") | [.components[]? | select(.type == "library")] | length' "$rep" 2>/dev/null)
+    case "$n" in
+      "") rm -f "$rep"; NOTES+="- **SBOM not written** (optional): trivy failed, see .security-audit/sbom.log"$'\n' ;;
+      0)  rm -f "$rep"; NOTES+="- **SBOM not written** (optional): trivy found no resolved dependency versions. Commit a lockfile."$'\n' ;;
+      *)  NOTES+="- **SBOM**: $rep (CycloneDX, $n packages). Git ignores that folder, so copy the file if you need to keep it."$'\n' ;;
+    esac
+  fi
+fi
+
 # =============================================================================
 # 6. IaC misconfiguration - Trivy (required when IaC files are present)
 # =============================================================================
@@ -853,6 +870,60 @@ if [ "$SCOPE" = "full" ]; then
 fi
 
 # =============================================================================
+# Fix-by dates (full scope only)
+#   SECURE_CODING_FIX_DAYS, for example "critical=7,high=30,medium=60,low=90,secret=1", holds the days that the
+#   agency sets (SSP ST-5 and SD-6). A finding that the previous report has too keeps its Found date. A late finding
+#   is marked OVERDUE; the dates never change the result.
+# =============================================================================
+fix_dates() { # fix_dates < finding rows -> the same rows with Found and Fix by
+  awk -v today="$TODAY" -v limits="$FIX_LIMITS" '
+    function days(s,  y, m, d) { # days since a fixed date
+      y = substr(s, 1, 4) + 0; m = substr(s, 6, 2) + 0; d = substr(s, 9, 2) + 0
+      if (m <= 2) { y--; m += 12 }
+      return 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + d - 1
+    }
+    function date(n,  y, r, m) {
+      y = int(n / 365.2425) + 1
+      while (days(sprintf("%04d-03-01", y)) > n) y--
+      r = n - days(sprintf("%04d-03-01", y)); m = int((5 * r + 2) / 153)
+      r = r - int((153 * m + 2) / 5) + 1; m += 3
+      if (m > 12) { m -= 12; y++ }
+      return sprintf("%04d-%02d-%02d", y, m, r)
+    }
+    function cells(line) { gsub(/\\\|/, "\001", line); return split(line, c, / *\| */) }
+    BEGIN { n = split(limits, p, ","); for (i = 1; i <= n; i++) { split(p[i], kv, "="); limit[kv[1]] = kv[2] } }
+    { sub(/\r$/, "") }
+    !/^\| / { next }
+    { n = cells($0); key = c[3] SUBSEP c[4] SUBSEP c[6] }
+    FILENAME != "-" {   # the previous report
+      f = c[n - 2]
+      if (n >= 10 && f ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ && f <= today && (!(key in found) || f < found[key])) found[key] = f
+      next
+    }
+    {
+      f = (key in found) ? found[key] : today
+      sev = (c[3] == "gitleaks") ? "secret" : (c[2] == "Unrated") ? "high" : tolower(c[2])
+      by = (sev in limit) ? date(days(f) + limit[sev]) : "-"
+      if (by != "-" && by < today) by = by " OVERDUE"
+      print $0 " " f " | " by " |"
+    }' "$1" -
+}
+FINDINGS="$(printf '%s' "$FINDING_ROWS" | awk '!seen[$0]++')"
+if [ "$SCOPE" = "full" ] && [ -n "$FINDINGS" ]; then
+  FIX_LIMITS=""; DEFAULTED=""
+  for kv in critical=15 high=30 medium=90 low=180 secret=1; do
+    v="$(printf '%s' "${SECURE_CODING_FIX_DAYS:-}" | tr -d '[:space:]' | tr ',' '\n' | sed -nE "s/^${kv%=*}=([0-9]{1,4})\$/\1/p" | tail -1)"
+    [ -n "$v" ] || { v="${kv#*=}"; DEFAULTED+="${DEFAULTED:+, }${kv%=*}"; }
+    FIX_LIMITS+="${FIX_LIMITS:+,}${kv%=*}=$v"
+  done
+  PREV="$REPORT"; [ -f "$PREV" ] || PREV=/dev/null
+  FINDINGS="$(printf '%s\n' "$FINDINGS" | fix_dates "$PREV")"
+  NOTES+="- **Fix by** = Found + days: ${FIX_LIMITS//,/, } (unrated counts as high).${DEFAULTED:+ Plugin defaults, not the values of your agency, for: $DEFAULTED. Set SECURE_CODING_FIX_DAYS.}"$'\n'
+  n=$(grep -c ' OVERDUE |$' <<< "$FINDINGS")
+  [ "$n" -gt 0 ] && NOTES+="- **OVERDUE: $n finding(s) are past their fix-by date.** Fix them, or get the risk accepted."$'\n'
+fi
+
+# =============================================================================
 # Report
 # =============================================================================
 [ -n "$PY_DIRS$NODE_DIRS$MVN_DIRS$GRADLE_DIRS$OTHER_LOCKS" ] || NOTES+="- No Python, Node.js, Java or other lockfile-based project detected; no dependency audit or language-specific scanner ran."$'\n'
@@ -891,12 +962,13 @@ done
   printf '%s' "$TOOLS_ROWS"
   echo
   echo "## Findings"
-  if [ -z "$FINDING_ROWS" ]; then
+  if [ -z "$FINDINGS" ]; then
     echo "No findings detected."
   else
-    echo "| Severity | Tool | File | Line | Issue | Recommended Fix |"
-    echo "|----------|------|------|------|-------|-----------------|"
-    printf '%s' "$FINDING_ROWS" | awk '!seen[$0]++'
+    if [ "$SCOPE" = "full" ]; then x=" Found | Fix by |"; y="-------|--------|"; else x=""; y=""; fi
+    echo "| Severity | Tool | File | Line | Issue | Recommended Fix |$x"
+    echo "|----------|------|------|------|-------|-----------------|$y"
+    printf '%s\n' "$FINDINGS"
   fi
   if [ -n "$NOTES" ]; then echo; printf '%s' "$NOTES"; fi
   echo

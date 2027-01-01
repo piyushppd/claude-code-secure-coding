@@ -53,6 +53,10 @@ class WorkflowTemplate(unittest.TestCase):
         self.assertRegex(TEXT, r"SEMGREP_IMAGE: semgrep/semgrep@sha256:[0-9a-f]{64}")
         self.assertEqual(TEXT.count("sha256sum -c -"), 2)
 
+    def test_sbom_kept(self):
+        self.assertIn("--format cyclonedx", step_script("SBOM"))
+        self.assertIn("if-no-files-found: error", TEXT)
+
     def test_least_privilege(self):
         self.assertIn("\npermissions:\n  contents: read\n", TEXT)
         self.assertEqual(TEXT.count("permissions:"), 1)
